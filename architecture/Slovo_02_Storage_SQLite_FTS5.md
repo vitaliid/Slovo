@@ -262,7 +262,7 @@ erDiagram
     Verses ||--o| VersesStem_lang : "rebuild через view мови"
 ```
 
-**Розмір.** ≈42 книги + 3 переклади ≈ 45 модулів (оцінка, IMP-3) з двома наборами FTS5-індексів — орієнтовно 250–500 МБ в одному файлі (стемований індекс трохи менший за точний: основ менше, ніж словоформ). Для read-only бази з `mmap_size` це не має значення: сторінки читаються на вимогу.
+**Розмір.** ≈42 книги + 3 переклади ≈ 45 модулів (оцінка, IMP-3) з двома наборами FTS5-індексів — за оцінкою R6 — 250–500 МБ в одному файлі; **фактично 271 МБ на 150 модулів (2026-11-19):** `Paragraphs` 165 МБ, точний індекс 39 МБ, стемований 33 МБ, `Verses` 7 МБ (стемований індекс трохи менший за точний: основ менше, ніж словоформ). Для read-only бази з `mmap_size` це не має значення: сторінки читаються на вимогу.
 
 ---
 
@@ -292,7 +292,7 @@ erDiagram
 
 **Windows-DLL зібрано й перевірено 2026-11-04** (Sprint 1, крок 1). Усе для збірки — у репозиторії, `tools\sqlite\`: амальгамація SQLite 3.54.1, C-дистрибутив Snowball `libstemmer_c` 3.2.0 (лише UTF-8-стемери), `fts5stemmer.c` без змін — вкомпільований через клей `slovo_snowball.c` (`SQLITE_CORE`, `SQLITE_EXTRA_INIT=slovo_extra_init`). MinGW-w64 з `-static-libgcc`: DLL імпортує лише `KERNEL32.dll` і `msvcrt.dll` і експортує тільки API SQLite. `build.sh` працює на Linux (крос-компіляція) і в MSYS2 UCRT64; версії й SHA-256 — `out\build-info.txt`, ліцензії для поставки — `out\LICENSES\`. Delphi-тест `delphi\SnowballCheck.dpr` (Win64, `LoadLibraryEx` за повним шляхом, `bind_text` для `MATCH`, вирізання маркерів `highlight()` із перевіркою офсетів UTF-16 проти `Verses.Text`, пробні запити фази 0) — `ALL PASS` на тій самій таблиці; «saving» знаходить і «saved», і «save». Звичайна SQLite на тій самій схемі дає `no such tokenizer: snowball`, тож перевірка фази 0 чужу DLL ловить.
 
-**Перевірка у фазі 0 старту (C-22, D-08).** Після завантаження DLL: `sqlite3_compileoption_used('ENABLE_FTS5')`; після відкриття бази — по одному пробному запиту `SELECT rowid FROM <t> WHERE <t> MATCH 'a' LIMIT 1` на кожну `*Stem_*`-таблицю. Помилка `no such tokenizer` означає не ту DLL (підкладену чи системну) → `MessageBox` `startup.wrongSqlite` і вихід — а не загадкова помилка при першому пошуку з галочкою.
+**Перевірка у фазі 0 старту (C-22, D-08).** Після завантаження DLL: пробна таблиця `CREATE VIRTUAL TABLE temp.… USING fts5(x)` (`TSQLiteDatabase.SupportsFTS5`; `sqlite3_compileoption_used` сам може бути вирізаний зі збірки); після відкриття бази — по одному пробному запиту `SELECT rowid FROM <t> WHERE <t> MATCH 'a' LIMIT 1` на кожну `*Stem_*`-таблицю. Помилка `no such tokenizer` означає не ту DLL (підкладену чи системну) → `MessageBox` `startup.wrongSqlite` і вихід — а не загадкова помилка при першому пошуку з галочкою.
 
 ---
 
@@ -439,7 +439,7 @@ SELECT
   p.LogicalIndex,
   p.StartPageNumber,            -- B-23: → TBookSearchResult.PageNumber
   p.ParagraphOnPage,            -- B-23: → TBookSearchResult.ParagraphOnPage
-  snippet(T, 0, char(2), char(3), '…', 8) AS Snippet
+  snippet(T, 0, char(2), char(3), '…', 32) AS Snippet
 FROM T
 JOIN Paragraphs p ON p.Id = T.rowid
 WHERE T MATCH :match
@@ -455,10 +455,10 @@ LIMIT :count OFFSET :offset;
 
 **Решта правил запиту:**
 
-1. **`LIMIT :count OFFSET :offset`** — вікно (B-34). `Count ≤ 0` — порожній масив без запиту (у SQLite `LIMIT 0` — нуль рядків, від'ємний — «без ліміту»). Загального ліміту немає: `snippet()` рахується лише для рядків вікна.
+1. **`LIMIT :count OFFSET :offset`** — вікно (B-34). `Count ≤ 0` — порожній масив без запиту (у SQLite `LIMIT 0` — нуль рядків, від'ємний — «без ліміту»). Загального ліміту немає. `snippet()` рахується лише для рядків вікна там, де запит іде без сортувальника (`rowid BETWEEN … ORDER BY rowid`, R8-03); для `soRelevance` заміри цього **не підтверджують** — R8-01, відкрито.
 2. **`char(2)`/`char(3)` замість `'<b>'`/`'</b>'`.** `Fts5SearchIndex` вирізає ці службові символи й віддає `Snippet` чистим текстом плюс `Highlights` з межами підсвітки.
 3. **Назва глави в запиті не вибирається** — мапінг `ChapterOrder → Title` дає каталог (B-20, B-29).
-4. **Порядок — параметр вікна** (`TSearchOrder`): `soText` — адреса в книзі, `soRelevance` — `rank` (bm25). Кожне вікно сортує весь набір збігів своїх модулів заново (стану між викликами немає, C-08); далекий `OFFSET` коштує стільки ж, скільки близький, — сортування, не читання рядків.
+4. **Порядок — параметр вікна** (`TSearchOrder`): `soText` — адреса в книзі, `soRelevance` — `rank` (bm25). Кожне вікно сортує весь набір збігів своїх модулів заново (стану між викликами немає, C-08); ⚠ **R8-01 (відкрито):** за замірами далекий `OFFSET` у `soRelevance` дорожчий за близький — зсув 12 000: 336 мс, зсув 30 000: 2,97 с (на 82 тис. абзаців).
 
 Аналогічний запит для `VersesFTS` / `VersesStem_<lang>` + `Verses` → `TBibleSearchResult` (`v.ModuleId, v.BookCode, v.ChapterNumber, v.VerseNumber` у `SELECT`); `soText` — `JOIN Books b … ORDER BY b.OrderInModule, v.ChapterNumber, v.VerseNumber`; R8-03: для одного перекладу — `T.rowid BETWEEN` його відрізка й `ORDER BY T.rowid`, без `JOIN Books`.
 

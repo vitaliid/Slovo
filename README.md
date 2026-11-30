@@ -13,9 +13,10 @@ good and fix what did not.
 
 **Early development (Sprint 2).** Core, the SQLite storage and FTS5 search, the
 logger, settings, localization, the ViewModel and the composition root are in
-place and covered by tests (`Tests\Slovo.Tests.dproj`). The main window is still
-a temporary shell that proves the start-up chain; the real reading interface is
-being built now.
+place and covered by tests (`Tests\Slovo.Tests.dproj`). The reading interface is
+being built on top of them: the library tree with its filter, the shelf and the
+table of contents, the chapter in a RichEdit, the search panel with both views
+of the results, go-to-page. User annotations are not started yet.
 
 The architecture is described in [`architecture\`](architecture/Slovo_00_README.md)
 - that folder is the source of truth for design decisions.
@@ -71,7 +72,7 @@ the application icon ever looks wrong, delete `Slovo.res` and rebuild.
 ## Interface languages
 
 The interface ships in Ukrainian (default), Russian and English, switched from
-**View → Language** while the program is running - no restart, no separate
+**⋯ → Language** (the menu at the right end of the header) while the program is running - no restart, no separate
 build.
 
 Every translated string lives in `lang\<code>.lang`: a plain UTF-8 file of
@@ -122,7 +123,7 @@ FireDAC. The reasons:
 `Infrastructure.SQLite3.Database` is the thin wrapper everything else uses:
 connection, prepared statement, UTF-8 boundary, errors as exceptions.
 
-**Help → SQLite diagnostics** reports the loaded library path and version, the
+**⋯ → SQLite diagnostics** reports the loaded library path and version, the
 threading mode, and probes FTS5 and the `unicode61` tokenizer with a Cyrillic
 round-trip. Use it first whenever search behaves oddly on a new machine.
 
