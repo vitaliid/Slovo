@@ -42,7 +42,8 @@
 *.exe
 *.dll
 # ...except the vendored SQLite library - it is part of what ships.
-!lib/sqlite3/**/*.dll
+!tools/sqlite/out/sqlite3.dll
+!tools/sqlite/out/sqlite3.exe
 *.bpl
 *.bpi
 *.dcp

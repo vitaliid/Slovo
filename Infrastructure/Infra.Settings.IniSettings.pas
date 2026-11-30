@@ -3,7 +3,8 @@
 { ISettings over data\settings.ini (Slovo_04 C.2; E-06, E-07).
 
   Read once in the constructor (TMemIniFile, UTF-8), changed in memory by Set*,
-  written only by Save - called on chapter change and on exit (R4-27).
+  written only by Save - called on chapter change and on exit (R4-27) - through
+  settings.ini.tmp and one replace, never in place (R9-04).
   A missing file means defaults. Values are trimmed. Save never raises: a
   read-only folder is logged once (D-04).
 
@@ -73,7 +74,9 @@ type
 implementation
 
 uses
+  Winapi.Windows,
   System.SysUtils,
+  System.Classes,
   System.StrUtils,
   System.Math;
 
@@ -385,10 +388,32 @@ end;
 
 // ---- Save
 
+// R9-04: settings.ini is never rewritten in place. The new text goes to
+// settings.ini.tmp and replaces the file in one step, so a crash, a power cut
+// or a pulled USB stick in the middle of Save leaves the old file whole - the
+// reading positions are the only user data there is (E-07).
 procedure TIniSettings.Save;
+var
+  Lines: TStringList;
+  Temp: string;
+  MoveError: Cardinal;
 begin
   try
-    FIni.UpdateFile;
+    Temp := FIni.FileName + '.tmp';
+    Lines := TStringList.Create;
+    try
+      FIni.GetStrings(Lines);
+      Lines.SaveToFile(Temp, TEncoding.UTF8);       // what UpdateFile writes
+    finally
+      Lines.Free;
+    end;
+    if not MoveFileEx(PChar(Temp), PChar(FIni.FileName),
+      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+    begin
+      MoveError := GetLastError;                    // DeleteFile would overwrite it
+      System.SysUtils.DeleteFile(Temp);
+      RaiseLastOSError(MoveError);
+    end;
   except
     on E: Exception do
       if not FSaveFailureLogged then

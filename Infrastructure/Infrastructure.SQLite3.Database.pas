@@ -84,7 +84,7 @@ type
   end;
 
   TSQLiteOpenMode = (
-    omReadOnly,   { fails if the file is missing - used for *.book content }
+    omReadOnly,   { fails if the file is missing - used for library.db }
     omReadWrite,  { fails if the file is missing }
     omCreate      { creates the file when absent - used for the user's data }
   );
@@ -218,7 +218,7 @@ constructor TSQLiteDatabase.Create(const AFileName: string;
   AMode: TSQLiteOpenMode; ABusyTimeoutMs: Integer);
 const
   { NOMUTEX: one connection per thread, so SQLite's own per-connection mutex
-    would only cost time. See the "one active search slot" rule. }
+    would only cost time (C-21: everything runs on the UI thread). }
   CBaseFlags = SQLITE_OPEN_NOMUTEX;
 var
   LFileName: UTF8String;
