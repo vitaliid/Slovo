@@ -6,6 +6,8 @@
   the composition root shows startup.libraryCorrupted.
   GetChapterContent / GetBibleChapter - one chapter at a time; failures come
   back as TResultError (A-06) and the technical detail goes to the log.
+  The Spans table is NOT read (R9-06): nothing renders inline spans yet (B-18),
+  so TParagraphContent.InlineSpans stays empty until something does.
   FindPage (B-35) - up to three short queries inside one book. }
 
 interface
@@ -58,13 +60,6 @@ begin
      (Value = Ord(pkPageMarker)) then
     raise EArgumentOutOfRangeException.CreateFmt('Unknown paragraph Kind %d', [Value]);
   Result := TParagraphKind(Value);
-end;
-
-function ToSpanKind(Value: Integer): TInlineSpanKind;
-begin
-  if (Value < Ord(Low(TInlineSpanKind))) or (Value > Ord(High(TInlineSpanKind))) then
-    raise EArgumentOutOfRangeException.CreateFmt('Unknown span Kind %d', [Value]);
-  Result := TInlineSpanKind(Value);
 end;
 
 { TLibrary }
@@ -162,9 +157,6 @@ var
   Content: TChapterContent;
   P: TParagraphContent;
   Paragraphs: TList<TParagraphContent>;
-  IndexById: TDictionary<Int64, Integer>;
-  Index: Integer;
-  Span: TInlineSpan;
 begin
   try
     Db := FDatabase.Connection;
@@ -183,10 +175,9 @@ begin
     end;
 
     Paragraphs := TList<TParagraphContent>.Create;
-    IndexById := TDictionary<Int64, Integer>.Create;
     try
       Stmt := Db.Prepare(
-        'SELECT Id, LogicalIndex, Kind, Text, StartPageNumber, PageBreakOffset, ParagraphOnPage ' +
+        'SELECT LogicalIndex, Kind, Text, StartPageNumber, PageBreakOffset, ParagraphOnPage ' +
         'FROM Paragraphs WHERE ModuleId = ?1 AND ChapterOrder = ?2 ORDER BY LogicalIndex;');
       try
         Stmt.BindText(1, Ref.ModuleId).BindInt(2, Ref.ChapterOrder);
@@ -194,41 +185,20 @@ begin
         begin
           P := Default(TParagraphContent);
           P.Ref.Chapter := Ref;
-          P.Ref.LogicalIndex := Stmt.ColumnInt(1);
-          P.Kind := ToParagraphKind(Stmt.ColumnInt(2));
-          P.Text := Stmt.ColumnText(3);
-          P.StartPageNumber := Stmt.ColumnInt(4);
-          P.PageBreakOffset := Stmt.ColumnInt(5);
-          P.ParagraphOnPage := Stmt.ColumnInt(6);
-          IndexById.Add(Stmt.ColumnInt64(0), Paragraphs.Count);
+          P.Ref.LogicalIndex := Stmt.ColumnInt(0);
+          P.Kind := ToParagraphKind(Stmt.ColumnInt(1));
+          P.Text := Stmt.ColumnText(2);
+          P.StartPageNumber := Stmt.ColumnInt(3);
+          P.PageBreakOffset := Stmt.ColumnInt(4);
+          P.ParagraphOnPage := Stmt.ColumnInt(5);
           Paragraphs.Add(P);
         end;
       finally
         Stmt.Free;
       end;
 
-      // Paragraphs.Id is internal (B-21): used here to attach spans, never returned.
       Content.Paragraphs := Paragraphs.ToArray;
-      Stmt := Db.Prepare(
-        'SELECT s.ParagraphId, s.StartOffset, s.Length, s.Kind FROM Spans s ' +
-        'JOIN Paragraphs p ON p.Id = s.ParagraphId ' +
-        'WHERE p.ModuleId = ?1 AND p.ChapterOrder = ?2 ' +
-        'ORDER BY s.ParagraphId, s.StartOffset;');
-      try
-        Stmt.BindText(1, Ref.ModuleId).BindInt(2, Ref.ChapterOrder);
-        while Stmt.Step do
-          if IndexById.TryGetValue(Stmt.ColumnInt64(0), Index) then
-          begin
-            Span.StartOffset := Stmt.ColumnInt(1);
-            Span.Len := Stmt.ColumnInt(2);
-            Span.Kind := ToSpanKind(Stmt.ColumnInt(3));
-            Content.Paragraphs[Index].InlineSpans := Content.Paragraphs[Index].InlineSpans + [Span];
-          end;
-      finally
-        Stmt.Free;
-      end;
     finally
-      IndexById.Free;
       Paragraphs.Free;
     end;
 

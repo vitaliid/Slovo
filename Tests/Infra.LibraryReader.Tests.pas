@@ -31,7 +31,7 @@ type
 
     [Test] procedure LoadCatalog_ReadsModulesWithSeriesAndCounts;
     [Test] procedure LoadCatalog_ReadsChaptersAndBooks;
-    [Test] procedure GetChapterContent_OrderedWithPagesAndSpans;
+    [Test] procedure GetChapterContent_OrderedWithPages;
     [Test] procedure GetChapterContent_UnknownChapter_IsNotFound;
     [Test] procedure GetBibleChapter_OrderedVerses;
     [Test] procedure GetBibleChapter_UnknownChapter_IsNotFound;
@@ -141,7 +141,7 @@ begin
   end;
 end;
 
-procedure TLibraryTests.GetChapterContent_OrderedWithPagesAndSpans;
+procedure TLibraryTests.GetChapterContent_OrderedWithPages;
 var
   R: TResult<TChapterContent>;
   P: TArray<TParagraphContent>;
@@ -169,15 +169,9 @@ begin
   Assert.AreEqual(20, P[3].PageBreakOffset);
   Assert.AreEqual(2, P[3].ParagraphOnPage);
 
-  // Spans (B-18) land on the right paragraph, in offset order; offsets are UTF-16 (B-24)
-  Assert.AreEqual(2, Integer(Length(P[2].InlineSpans)));
-  Assert.AreEqual('Бог', Copy(P[2].Text, P[2].InlineSpans[0].StartOffset + 1, P[2].InlineSpans[0].Len));
-  Assert.IsTrue(P[2].InlineSpans[0].Kind = iskItalic);
-  Assert.AreEqual('Его природа', Copy(P[2].Text, P[2].InlineSpans[1].StartOffset + 1, P[2].InlineSpans[1].Len));
-  Assert.AreEqual(1, Integer(Length(P[3].InlineSpans)));
-  Assert.AreEqual('Божьего', Copy(P[3].Text, P[3].InlineSpans[0].StartOffset + 1, P[3].InlineSpans[0].Len));
-  Assert.IsTrue(P[3].InlineSpans[0].Kind = iskBold);
-  Assert.AreEqual(0, Integer(Length(P[0].InlineSpans)));
+  // R9-06: the Spans of the fixture are not read until something renders them (B-18).
+  for I := 0 to High(P) do
+    Assert.AreEqual(0, Integer(Length(P[I].InlineSpans)), 'InlineSpans stay empty');
 end;
 
 procedure TLibraryTests.GetChapterContent_UnknownChapter_IsNotFound;
