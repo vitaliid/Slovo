@@ -1,16 +1,6 @@
 # Slovo — 02: Сховище — одна бібліотечна база SQLite + FTS5
 
-> **Ревізія R2 — 2026-09-11.** Додано `SchemaVersion`; `SpansToNextOriginalPage` замінено на `PageBreakOffset`; додано `ParagraphOnPage` і таблицю `Spans`; тригери наповнення FTS5 замінено на `rebuild`; розділ про підготовку файлу та параметри конекції; у запиті — `LIMIT`, явний `ORDER BY` і службові маркери замість HTML; `BuildMatchQuery` захищено від порожнього запиту.
->
-> **Ревізія R3 — 2026-09-13** (за `Slovo_Audit_R3_2026-09-13.md`). R3-02: `Books.ChapterCount`. R3-03: пошук вибирає `StartPageNumber` і `ParagraphOnPage`. R3-07: офсети — UTF-16 code units, від нуля. R3-08: серії. R3-24: рантайм-`sqlite3.dll`. **R3-06: уся бібліотека — ОДНА база `library.db`**; `IModuleLocator` видалено; глобальний пошук — у MVP.
->
-> **Ревізія R4 — 2026-09-13 (View 4).** B-27: фільтр модулів — `ModuleId IN (…)` за `TSearchQuery.ModuleIds`. E-09: лічильник глав/книг у базі не зберігається.
->
-> **Ревізія R5 — 2026-09-20.** `ILibrary` і каталог у пам'яті (B-29): `LoadCatalog` — три запити на старті. Конекція одна на все (C-21). Помилки відкриття бази — `MessageBox` у фазі 0 (C-22). `ModuleId` глобально унікальний і незмінний (B-30).
->
-> **Ревізія R6 — 2026-10-30 (рішення Vitalii, закриття аудиту R4).** **B-31 — форми слова через Snowball усередині SQLite:** власна `sqlite3.dll` з токенізатором `fts5-snowball`; поруч із точними `ParagraphsFTS`/`VersesFTS` — **стемовані таблиці на кожну мову** (`ParagraphsStem_<lang>`, `VersesStem_<lang>`, зокрема `VersesStem_uk` з українським стемером Snowball). `WordForms` вибирає таблицю (B-28 переглянуто, префікс `mmPrefix` знову лише резерв для `CountPrefix`). Новий метод `FindInChapter` — збіги в главі з того самого індексу (E-08). Перевірки виду модуля в SQL немає (R4-23). Нерозривні пробіли й таби запиту — пробіл до `Trim` (R4-52). Дублювання з `Slovo_01` прибрано (R4-54): обґрунтування рішень реєстру — там, тут лише схема й механіка.
-
-> **Ревізія R7 — 2026-11-15 (B-34, рішення Vitalii).** Пошук у два кроки: запит підрахунку `COUNT(*) … GROUP BY` по всіх збігах і запит вікна `LIMIT … OFFSET …` у порядку тексту або `rank`. Загального ліміту й `Truncated` більше немає.
+> Історія ревізій цього документа — у git (`git log -- architecture/Slovo_02_Storage_SQLite_FTS5.md`) і в документах аудитів `Slovo_Audit_R*`; тут лише чинний стан (R9-03).
 
 Продовження [01 — Домен і контракти](Slovo_01_Domain_and_Contracts.md). Тут — SQLite-схема бібліотечної бази, параметри конекції та пошукові запити.
 
@@ -483,60 +473,7 @@ ORDER BY T.rowid;
 
 FTS5 має власний синтаксис усередині `MATCH` — лапки `"`, дужки `( )`, `*`, `:` (column-filter), `AND`/`OR`/`NOT`. `TSearchQuery.Text` від користувача не можна підставляти напряму (B-12): кожен термін обгортається в подвійні лапки, внутрішні `"` подвоюються.
 
-```pascal
-type
-  TMatchMode = (
-    mmAllWords,     // усі слова десь у тексті, порядок і відстань не враховуються
-    mmExactPhrase,  // точний порядок слів (у стемованій таблиці — фраза з основ)
-    mmPrefix        // РЕЗЕРВ для CountPrefix (Sprint 3): зірочка на останньому терміні.
-                    // R4–R5 тут був префікс для WordForms; з R6 форми дає стемована таблиця (B-31)
-  );
-
-const
-  // Роздільники слів: при копіюванні з Word чи з вебу приїжджає нерозривний пробіл
-  // (#$00A0), з багаторядкового поля — табуляція й переноси.
-  WordSeparators: array[0..4] of Char = (' ', #9, #10, #13, #$00A0);
-
-function SanitizeFtsTerm(const Term: string): string;
-begin
-  Result := '"' + StringReplace(Term, '"', '""', [rfReplaceAll]) + '"';
-end;
-
-// False — запитувати нема чого; викликач НЕ йде в базу й повертає roSuccess
-// з порожньою сторінкою. Без цього порожній або лише-пробільний запит дав би
-// MATCH '""' — синтаксичну помилку FTS5, а користувач побачив би банер помилки.
-function TryBuildMatchQuery(const RawText: string; Mode: TMatchMode;
-  out MatchExpr: string): Boolean;
-var
-  Normalized: string;
-  Words: TArray<string>;
-  SanitizedWords: TArray<string>;
-begin
-  MatchExpr := '';
-  // R6 (R4-52): Trim не зрізає #$00A0 — спершу всі роздільники стають пробілом.
-  // Довжина не змінюється; для mmExactPhrase фраза отримує звичайні пробіли.
-  Normalized := RawText;
-  for var C in WordSeparators do
-    Normalized := Normalized.Replace(C, ' ');
-  Normalized := Normalized.Trim;
-  if Normalized.IsEmpty then
-    Exit(False);
-
-  if Mode = mmExactPhrase then
-  begin
-    MatchExpr := SanitizeFtsTerm(Normalized);
-    Exit(True);
-  end;
-
-  Words := Normalized.Split([' '], TStringSplitOptions.ExcludeEmpty);
-  SetLength(SanitizedWords, Length(Words));
-  for var I := 0 to High(Words) do
-    SanitizedWords[I] := SanitizeFtsTerm(Words[I]);
-
-  MatchExpr := string.Join(' ', SanitizedWords);
-  Result := True;
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Infrastructure\Infra.Search.Fts5SearchIndex.pas` — `TMatchMode`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 Вибір режиму: `ExactPhrase` → `mmExactPhrase`, інакше `mmAllWords`. `WordForms` на `MATCH` не впливає — лише на таблицю. Приклади:
 
@@ -588,15 +525,6 @@ end;
 
 ## Наступні кроки
 
-- [x] View 2 — SQLite-схема, FTS5 як пошуковий рушій
-- [x] Ревізія R2 — `SchemaVersion`, `PageBreakOffset`, `ParagraphOnPage`, `Spans`, `rebuild`, параметри конекції
-- [x] Ревізія R3 — одна база `library.db`, глобальний пошук, серії, `ChapterCount`, офсети, DLL
-- [x] Ревізія R4 — `IN (…)` за `ModuleIds` (B-27), лічильники дерева без зміни формату (E-09)
-- [x] Ревізія R5 — `LoadCatalog` (B-29), одна конекція (C-21), `ModuleId` глобально унікальний (B-30)
-- [x] Ревізія R6 — Snowball у власній DLL, стемовані таблиці на мову (B-31), `FindInChapter` (E-08)
-- [x] Перевірка Snowball (2026-11-01, Linux): синтаксис `tokenize`, український стемер у Snowball 3.2.0, view як external content, `highlight()`/`snippet()`
-- [x] Sprint 1, крок 1 (2026-11-04): власна `sqlite3.dll` під Win64 (SQLite 3.54.1 + `fts5stemmer.c` + Snowball 3.2.0, `SQLITE_EXTRA_INIT`) — `tools\sqlite\`; та сама перевірка з Delphi — `ALL PASS`
 - [ ] Sprint 3: `CountPrefix` — живий лічильник входжень; режим `mmPrefix` із зірочкою на останньому терміні; повертається в контракт `ISearchIndex`
 - [ ] Post-MVP: власний токенізатор (`ё→е`, апострофи) поверх Snowball — лише `rebuild`
 - [ ] Post-MVP: словник форм замість стемера, якщо чергування заважатимуть
-- [x] ~~Post-MVP: `ModuleId UNINDEXED` у FTS-таблицях, якщо профілювання покаже вартість фільтра~~ — не потрібно: глава й модуль — діапазони `rowid` (R8-03)
