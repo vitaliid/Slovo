@@ -22,9 +22,12 @@
   So a chapter, a Bible book and a module are ranges of rowids, and a match is
   placed by its rowid alone - no JOIN for every match, and text order is the
   order FTS5 gives the rows in. The ranges are read once, before the first
-  search, and the numbering is checked there: a library that breaks it answers
-  every search with reModuleCorrupted (the reason is in the log). The Id itself
-  still never leaves this unit (B-21).
+  search, and what the ranges themselves show is checked there - a module is
+  one run of ids, its units follow in their order: a library that breaks it
+  answers every search with reModuleCorrupted (the reason is in the log). The
+  order of the rows INSIDE a chapter or a Bible book is the producer's to
+  guarantee and to check (R9-05, Slovo_Import_Deferred): the application
+  trusts it. The Id itself still never leaves this unit (B-21).
 
   Matches are marked with char(2)/char(3) by snippet()/highlight() and cut out
   here, so offsets are UTF-16 code units of the clean text (B-24). Synchronous;
@@ -249,21 +252,13 @@ begin
   Result := string(ModuleId) + #1 + Part;
 end;
 
-// The units of one kind, sorted by FirstId. Raises when the numbering is not
-// the text order (see the unit header).
+// The units of one kind, sorted by FirstId. Raises when the ranges are not in
+// text order (see the unit header); the rows inside a unit are not checked (R9-05).
 function TFts5SearchIndex.LoadUnits(Kind: TContentKind): TArray<TUnitRange>;
 const
   RangesSQL: array[TContentKind] of string = (
     'SELECT ModuleId, ChapterOrder, MIN(Id), MAX(Id) FROM Paragraphs GROUP BY ModuleId, ChapterOrder;',
     'SELECT ModuleId, BookCode, MIN(Id), MAX(Id) FROM Verses GROUP BY ModuleId, BookCode;');
-  // Rows whose Id is not above the Id of the row before them in the text.
-  DisorderSQL: array[TContentKind] of string = (
-    'SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER ' +
-    '(PARTITION BY ModuleId, ChapterOrder ORDER BY LogicalIndex) AS Prev FROM Paragraphs) ' +
-    'WHERE Id <= Prev;',
-    'SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER ' +
-    '(PARTITION BY ModuleId, BookCode ORDER BY ChapterNumber, VerseNumber) AS Prev FROM Verses) ' +
-    'WHERE Id <= Prev;');
   TableName: array[TContentKind] of string = ('Paragraphs', 'Verses');
 var
   Stmt: TSQLiteStatement;
@@ -272,7 +267,6 @@ var
   Book: TBookInfo;
   Seen: TDictionary<TModuleId, Boolean>;
   Range: TIdRange;
-  Disorder: Int64;
   I: Integer;
 begin
   List := TList<TUnitRange>.Create;
@@ -356,12 +350,6 @@ begin
   finally
     Seen.Free;
   end;
-
-  // Inside a unit: paragraphs by LogicalIndex, verses by chapter and number.
-  Disorder := FDatabase.Connection.QueryInt64(DisorderSQL[Kind], 0);
-  if Disorder > 0 then
-    raise ESQLiteError.Create(Format('%s.Id is not in text order: %d rows inside their chapters',
-      [TableName[Kind], Disorder]), SQLITE_CORRUPT, SQLITE_CORRUPT);
 end;
 
 procedure TFts5SearchIndex.IndexUnits(const Units: TArray<TUnitRange>;

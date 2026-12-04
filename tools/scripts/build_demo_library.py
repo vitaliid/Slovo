@@ -298,6 +298,18 @@ def main(root, target, egw_dir=None):
             "INSERT INTO ParagraphsStem_ru(ParagraphsStem_ru) VALUES('rebuild');",
             "INSERT INTO VersesStem_ru(VersesStem_ru) VALUES('rebuild');",
             "COMMIT;"]
+    # R9-05: the application no longer checks the order of the ids inside a
+    # chapter / a Bible book - the producer does. A row whose Id is not above
+    # the Id of the row before it in the text breaks the CHECK, and sqlite3.exe
+    # ends with "CHECK constraint failed" and a non-zero exit code.
+    out += ["CREATE TEMP TABLE IdsInTextOrder (Disorder INTEGER CHECK (Disorder = 0));",
+            "INSERT INTO IdsInTextOrder SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER "
+            "(PARTITION BY ModuleId, ChapterOrder ORDER BY LogicalIndex) AS Prev FROM Paragraphs) "
+            "WHERE Id <= Prev;",
+            "INSERT INTO IdsInTextOrder SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER "
+            "(PARTITION BY ModuleId, BookCode ORDER BY ChapterNumber, VerseNumber) AS Prev FROM Verses) "
+            "WHERE Id <= Prev;",
+            "DROP TABLE IdsInTextOrder;"]
     with open(target, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(out) + '\n')
 

@@ -501,8 +501,10 @@ begin
     'І сказав Авраам: Бог Собі нагледить ягня на жертву, мій сину.', R.Value[0].Highlights[0]));
 end;
 
-// R8-03: the rowid is the address, so a library whose ids are not in text order
-// cannot be searched - and says so, instead of answering in a wrong order.
+// R8-03: the rowid is the address, so a library whose chapters are not in the
+// order of their ids cannot be searched - and says so, instead of answering in
+// a wrong order. The order of the rows inside a chapter is the producer's to
+// check (R9-05) and is not tested here.
 procedure TFts5SearchIndexTests.IdsOutOfTextOrder_EverySearchIsCorrupted;
 var
   FileName: string;
@@ -514,9 +516,11 @@ var
   Error: TResultError;
   Ref: TChapterRef;
 begin
-  // PP chapter 1: its first row (Id 11) becomes the last paragraph of the chapter.
+  // PP chapter 1 (ids 11..15) becomes chapter 9: its rows stand before those of
+  // chapters 2 and 3.
   FileName := BuildTestLibrary(TPath.Combine(FDir, 'disorder.db'));
-  ExecOnLibrary(FileName, 'UPDATE Paragraphs SET LogicalIndex = 9 WHERE Id = 11;');
+  ExecOnLibrary(FileName,
+    'UPDATE Paragraphs SET ChapterOrder = 9 WHERE ModuleId = ''PP'' AND ChapterOrder = 1;');
 
   Logger := TTestLogger.Create;
   LoggerRef := Logger;
