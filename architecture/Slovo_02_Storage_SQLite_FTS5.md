@@ -262,7 +262,7 @@ erDiagram
     Verses ||--o| VersesStem_lang : "rebuild через view мови"
 ```
 
-**Розмір.** ≈42 книги + 3 переклади ≈ 45 модулів (оцінка, IMP-3) з двома наборами FTS5-індексів — за оцінкою R6 — 250–500 МБ в одному файлі; **фактично 271 МБ на 150 модулів (2026-11-19):** `Paragraphs` 165 МБ, точний індекс 39 МБ, стемований 33 МБ, `Verses` 7 МБ (стемований індекс трохи менший за точний: основ менше, ніж словоформ). Для read-only бази з `mmap_size` це не має значення: сторінки читаються на вимогу.
+**Розмір.** ≈42 книги + 3 переклади ≈ 45 модулів (оцінка, IMP-3) з двома наборами FTS5-індексів — за оцінкою R6 — 250–500 МБ в одному файлі; **фактично 271 МБ на 150 модулів (2026-11-19):** `Paragraphs` 165 МБ, точний індекс 39 МБ, стемований 33 МБ, `Verses` 7 МБ (стемований індекс трохи менший за точний: основ менше, ніж словоформ). Для read-only бази це не має значення: сторінки читаються на вимогу через кеш SQLite.
 
 ---
 
@@ -340,7 +340,7 @@ VACUUM;                         -- дефрагментація + мінімал
 |---|---|---|
 | Прапорці `sqlite3_open_v2` | `SQLITE_OPEN_READONLY` | read-only конекція навіть не намагається створювати журнал |
 | `SQLITE_OPEN_NOMUTEX` | для єдиної конекції (R5) | Уся робота з базою — в UI-потоці (C-21); `SQLITE_THREADSAFE=1` не вимагається |
-| `PRAGMA mmap_size` | 512 МБ — з запасом на розмір бази | сторінки читаються через відображення в пам'ять, без копіювання через кеш SQLite |
+| `PRAGMA mmap_size` | **не задається** (R8-13, 2026-12-01) | з відображенням файлу помилка читання (висмикнута флешка, мережевий диск) — виняток ОС і падіння процесу; через кеш сторінок це `SQLITE_IOERR` → `reIOFailure` → банер |
 | `PRAGMA cache_size` | помірний, у кілобайтах зі знаком «−» | конекція одна |
 | `PRAGMA foreign_keys` | **не вмикати** | у read-only конекції перевіряти нема чого |
 
@@ -364,8 +364,8 @@ FROM Chapters ORDER BY ModuleId, ChapterOrder;              -- усі глави
 SELECT ModuleId, BookCode, OrderInModule, DisplayTitle, ChapterCount
 FROM Books ORDER BY ModuleId, OrderInModule;
 
--- GetChapterContent(ModuleId, ChapterOrder)  → Paragraphs + Spans двома запитами
-SELECT Id, LogicalIndex, Kind, Text, StartPageNumber, PageBreakOffset, ParagraphOnPage
+-- GetChapterContent(ModuleId, ChapterOrder)  → Paragraphs; Spans не читаються, доки їх ніщо не рендерить (R9-06)
+SELECT LogicalIndex, Kind, Text, StartPageNumber, PageBreakOffset, ParagraphOnPage
 FROM Paragraphs WHERE ModuleId = :m AND ChapterOrder = :c ORDER BY LogicalIndex;
 
 -- GetBibleChapter(ModuleId, BookCode, ChapterNumber)
@@ -406,19 +406,16 @@ ORDER BY StartPageNumber DESC, ChapterOrder DESC, LogicalIndex DESC LIMIT 1;  --
 
 **`rowid` — це адреса.** Виробник нумерує `Paragraphs.Id` і `Verses.Id` у порядку тексту (обов'язок нижче, у «Вимогах до файлу бази»): модуль — один неперервний відрізок `Id`, у ньому глави (книги Біблії за `OrderInModule`) ідуть по черзі, у главі — абзаци за `LogicalIndex` (вірші — за главою й номером). Тож глава, книга Біблії й модуль — це **діапазони `rowid`**, і збіг FTS5 розкладається по главах за самим `rowid`: без `JOIN Paragraphs` на кожен збіг, а порядок тексту — це порядок, у якому FTS5 і так віддає рядки.
 
-Діапазони `Fts5SearchIndex` читає **один раз, перед першим пошуком** (ліниво), і там само перевіряє нумерацію:
+Діапазони `Fts5SearchIndex` читає **один раз, перед першим пошуком** (ліниво), і там само перевіряє те, що видно із самих діапазонів: модуль — один відрізок `Id`, глави (книги Біблії) в ньому йдуть за своїм порядком, відрізки не перетинаються:
 
 ```sql
 SELECT ModuleId, ChapterOrder, MIN(Id), MAX(Id) FROM Paragraphs GROUP BY ModuleId, ChapterOrder;
 SELECT ModuleId, BookCode, MIN(Id), MAX(Id) FROM Verses GROUP BY ModuleId, BookCode;
--- порушення порядку всередині глави / книги Біблії; порядок між главами й модулями — у Delphi
-SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER (PARTITION BY ModuleId, ChapterOrder ORDER BY LogicalIndex) AS Prev
-                      FROM Paragraphs) WHERE Id <= Prev;
-SELECT COUNT(*) FROM (SELECT Id, LAG(Id) OVER (PARTITION BY ModuleId, BookCode ORDER BY ChapterNumber, VerseNumber) AS Prev
-                      FROM Verses) WHERE Id <= Prev;
 ```
 
-База, що порушує нумерацію, на **кожен** пошук відповідає `reModuleCorrupted` (причина — один раз у лог, «not in text order»), а не видачею в неправильному порядку. `Id` і далі не виходить за межі Infrastructure (B-21). Заміри на справжній базі (179 946 абзаців, 2026-11-20, Python + SQLite 3.37): діапазони й перевірка — ≈160 мс один раз; підрахунок — «жертва» 2,9 → 0,9 мс, «Бог» 30 → 7,5 мс, «и» 84 → 41 мс. Справжня база нумерацію не порушує (0 порушень).
+**Порядок усередині глави / книги Біблії застосунок не перевіряє (R9-05, 2026-12-04):** це обов'язок і перевірка виробника (`Slovo_Import_Deferred`, §4; у `build_demo_library.py` — `CHECK` наприкінці скрипта). Два запити з `LAG` коштували ≈120 мс зі ≈160 на перший пошук кожної сесії і росли разом з бібліотекою; лишилось ≈36 мс.
+
+База, що порушує нумерацію, на **кожен** пошук відповідає `reModuleCorrupted` (причина — один раз у лог, «not in text order»), а не видачею в неправильному порядку. `Id` і далі не виходить за межі Infrastructure (B-21). Заміри на справжній базі (179 946 абзаців, 2026-11-20, Python + SQLite 3.37): діапазони й повна перевірка — ≈160 мс один раз (після R9-05 — ≈36 мс); підрахунок — «жертва» 2,9 → 0,9 мс, «Бог» 30 → 7,5 мс, «и» 84 → 41 мс. Справжня база нумерацію не порушує (0 порушень).
 
 ### Крок 1 — підрахунок (R7, B-34)
 

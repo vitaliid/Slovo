@@ -676,7 +676,7 @@ end;
 | Клас | Реалізує | Джерело даних |
 |---|---|---|
 | `Infra.SQLite.LibraryDatabase` | *(внутрішній)* | Одна read-only конекція до `library.db` на весь сеанс (C-02, C-21); відкриття у фазі 0 з UTF-8 шляхом, перевірка `Meta.SchemaVersion` і токенізатора стемованих таблиць (R6) |
-| `Infra.SQLite.LibraryReader` | `ILibrary` | `LoadCatalog` — три запити; `GetChapterContent` — `Paragraphs` + `Spans`; `GetBibleChapter` — `Verses` |
+| `Infra.SQLite.LibraryReader` | `ILibrary` | `LoadCatalog` — три запити; `GetChapterContent` — `Paragraphs` (`Spans` не читаються до появи рендеру, R9-06); `GetBibleChapter` — `Verses` |
 | `Infra.Search.Fts5SearchIndex` | `ISearchIndex` | Тонка обгортка над точними (`ParagraphsFTS`/`VersesFTS`) і стемованими (`*Stem_<lang>`) FTS5-таблицями на спільній конекції; мови модулів — з каталогу (B-31); деталі — View 2 |
 | `Infra.Settings.IniSettings` | `ISettings` | `data\settings.ini` через `TMemIniFile` (View 4, C.2) |
 
