@@ -1,17 +1,10 @@
 # Slovo — Архітектурний Огляд — View 4: Presentation / UI
 
-> **Ревізія R4 — 2026-09-13.** Перша версія документа. Джерело істини для вигляду й поведінки — макет Vitalii у Claude Design: **«Slovo — Читання v2 (збережена точка)»** (`.dc.html`, 3 сторінки; standalone-копія з вбудованими шрифтами додана до проєкту). Цей документ не переказує макет — він фіксує, **чим** макет реалізується у VCL, **де** макет розходиться з View 1–3 і що з цього випливає для контрактів.
+> Історія ревізій цього документа — у git (`git log -- architecture/Slovo_04_Presentation_UI.md`) і в документах аудитів `Slovo_Audit_R*`; тут лише чинний стан (R9-03).
+
 > Закриті входи з аудиту R3: R3-01 (контракт `TMainViewModel`/`IMainView`), R3-05 (`ISettings`, `settings.ini`), R3-25 (механіка локалізації форми), R3-21/R3-22 (цитати — частково: «копіювати з посиланням» у MVP, «перейти за посиланням» відкладено).
 > **Нові рішення:** група **E** у реєстрі `Slovo_01` (E-01…E-17) і два рішення групи B, які макет змусив переглянути: **B-27** (`ModuleIds` — пошук у відмічених книгах) і **B-28** (`WordForms`).
 >
-> **Ревізія R5 — 2026-09-20 (спрощення архітектури для MVP, рішення Vitalii).** E-01: глава — один RTF-документ разом із заголовком, підсвітка запікається при генерації, неповний рендер → лог. E-16: старт — фаза 1 з двох (C-22). E-17: бюджети продуктивності прибрано. C.1 — під синхронний пошук (C-21) і каталог у пам'яті (B-29).
->
-> **Ревізія R6 — 2026-10-30 (закриття аудиту R4, рішення Vitalii «спершу найпростіше, потім покращимо»).** RTF: маркер сторінки — на початку рядка, маркера посеред абзацу в MVP немає, штатний інтервал, фіксована таблиця кольорів, `\uc1` (R4-07…R4-09, R4-11, R4-16). Шрифти — лише EB Garamond (3 файли), UI — Segoe UI (R4-17). **Форми слова — Snowball усередині власної `sqlite3.dll`, два індекси** (B-28 переглянуто, B-31, View 2); тому **збіги в главі тепер дає FTS** (E-08 переглянуто), «Точна фраза» і «форми» незалежні, секція Біблії групується за перекладом. Полиця — список, як зміст; «Тиша» повертає хедер у потоці; Ctrl+C — як є; масштаб — індекс кроку; `Save` — при виході й зміні глави. Що відкладено — Частина F; статуси — `Slovo_Audit_R4_2026-09-14.md`.
-
-> **Ревізія R7 — 2026-11-15 (перші дні користування, рішення Vitalii).** Дерево закінчується книгою (B-32), група відмічається одним кліком (B-33), відкритий результат позначений (E-18). **Видача:** вигляд «за книгами» — книга → заголовки глав → збіги в порядку тексту, усе розгорнуте, закріплений рядок, без ліміту (E-19, B-34); перемикач «за книгами / за релевантністю» (E-20). Скасовано: E-12 («Показано перші 200»), R4-44 («перемикача порядку немає»).
-
-> **Ревізія R8 — 2026-11-20 (перехід на сторінку, рішення Vitalii).** E-24: кнопка «Перейти · Ctrl+G» і поле переходу для поточної книги — сторінка (книга) або глава:вірш (Біблія), A.7; порт — `ILibrary.FindPage` (B-35, View 2). E-25: фільтр дерева бібліотеки за назвою (A.3); E-26: кнопка «Знайти» в полі пошуку (A.4).
-
 Продовження [01 — Домен і контракти](Slovo_01_Domain_and_Contracts.md), [02 — Сховище](Slovo_02_Storage_SQLite_FTS5.md), [03 — Процеси й поставка](Slovo_03_Runtime_Threading_Deployment.md).
 
 ---
@@ -219,184 +212,9 @@ Shelf і Toc — **одна й та сама** `TVirtualStringTree` у режи�
 
 Правило потоків (R5, C-21): **усе в UI-потоці, події фаяться напряму**. ViewModel не знає про VCL, RTF, VST — лише про домен і порти; усе нижче компілюється без `Vcl.*` у `uses` і тестується без форми.
 
-```pascal
-unit Presentation.MainViewModel;
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Presentation\Presentation.MainViewModel.pas` — `TReaderView`, `TLibraryNodeKind`, `TLibraryNode`, `TSearchSummary`, `TChapterLoadedArgs`, `TBibleChapterLoadedArgs`, `TGoToStatus`, `TGoToScope`, `TGoToTarget`, `TMainViewModel`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
-interface
-
-uses
-  System.SysUtils, System.Generics.Collections,
-  Core.Domain, Core.Contracts, Core.Events;
-
-type
-  // Стан текстової колонки (A.2).
-  TReaderView = (rvShelf, rvToc, rvRead);
-
-  // Вузол дерева бібліотеки. Дерево будується ОДИН раз з каталогу (B-29) і
-  // віддається плоским масивом у порядку показу — батько завжди раніше за дітей,
-  // Parent — його індекс у цьому ж масиві (запис не може містити TArray самого
-  // себе, E2086). Підписи, що залежать від мови, форма складає з CaptionKey/Count
-  // (R4-12). Активний вузол форма визначає сама за Position (R4-43).
-  TLibraryNodeKind = (lnCategory, lnSeries, lnBibleTranslation, lnModule, lnBibleBook, lnChapter);
-
-  TLibraryNode = record
-    Kind: TLibraryNodeKind;
-    Parent: Integer;              // індекс батька в масиві; −1 — корінь
-    CaptionKey: string;           // lnCategory: 'category.spiritOfProphecy', 'category.bible'…; інакше ''
-    Caption: string;              // серія/переклад/книга/глава — з бази, мовою контенту (B-25)
-    ModuleId: TModuleId;          // lnBibleTranslation/lnModule/lnBibleBook/lnChapter
-    BookCode: TBookCode;          // lnBibleBook і глави Біблії
-    ChapterOrder: Integer;        // lnChapter: ChapterOrder книги або ChapterNumber Біблії
-    Count: Integer;               // E-09: TModule.ChildCount або TBookInfo.ChapterCount; 0 — без лічильника
-    Checked: Boolean;             // лише lnModule/lnBibleTranslation (R4-41)
-  end;
-
-  // R7 (B-34). Один запуск пошуку повертає лише лічильники (B-27); порожня секція —
-  // порожній масив. Рядки зі сніпетами форма бере вікнами — FetchBookResults /
-  // FetchBibleResults.
-  TSearchSummary = record
-    Books: TArray<TBookHitCount>;
-    Bible: TArray<TBibleHitCount>;
-    Query: TSearchQuery;
-  end;
-
-  // Глава відкрита (R6: R4-26, E-08). Hits — збіги активного пошуку в цій главі
-  // (порожньо, якщо пошуку немає); Focus — індекс у Hits поточного абзацу, −1 — немає.
-  TChapterLoadedArgs = record
-    Content: TChapterContent;
-    Hits: TArray<TParagraphHit>;
-    Focus: Integer;
-    Target: Integer;             // R8 (E-24): LogicalIndex, до якого прокрутити й позначити; −1 — немає
-    TargetStartsInside: Boolean; // сторінка починається посеред Target — для рядка внизу
-  end;
-
-  TBibleChapterLoadedArgs = record
-    Content: TBibleChapterContent;
-    BookTitle: string;
-    Hits: TArray<TVerseHit>;
-    Focus: Integer;
-    Target: Integer;             // R8 (E-24): VerseNumber, до якого прокрутити й позначити; −1 — немає
-  end;
-
-  // R8 (E-24). Розбір і перевірка поля переходу (A.7). Рядок стану складає форма (E-05).
-  TGoToStatus = (gtEmpty, gtOk, gtOtherBook, gtPageOnly, gtBadFormat, gtNoPages,
-    gtPageOutOfRange, gtChapterOutOfRange, gtVerseOutOfRange, gtFailed);   // gtFailed — збій бази
-  TGoToScope = record            // чия сторінка: книга або одна книга перекладу Біблії
-    Kind: TContentKind;
-    ModuleId: TModuleId;
-    Book: TBookRef;              // ckBibleTranslation
-  end;
-  TGoToTarget = record
-    Status: TGoToStatus;
-    Kind: TContentKind;
-    Chapter: TChapterRef;        // ckBook: глава, де сторінка починається
-    Paragraph: Integer;          //         LogicalIndex цього абзацу
-    Page: Integer;
-    StartsInside: Boolean;
-    BibleChapter: TBibleChapterRef; // ckBibleTranslation
-    Verse: Integer;              // 0 — початок глави
-    First, Last: Integer;        // межі для тексту помилки: сторінки книги / глави книги / вірші глави
-  end;
-
-  TMainViewModel = class
-  private
-    FLibrary: ILibrary;
-    FCatalog: TLibraryCatalog;                        // B-29; володіє корінь, тут лише читання
-    FSearchIndex: ISearchIndex;
-    FSettings: ISettings;
-    FLogger: ILogger;
-
-    FView: TReaderView;
-    FPosition: TReadingPosition;                      // Core.Domain (Slovo_01)
-    FChecked: TList<TModuleId>;                       // відмічені для пошуку (B-27), лише наявні в каталозі
-    FActiveQuery: TSearchQuery;                       // останній виконаний пошук (E-08)
-    FHasActiveQuery: Boolean;
-
-    FOnLibraryChanged: TEvent<TArray<TLibraryNode>>;
-    FOnViewChanged: TEvent<TReaderView>;
-    FOnChapterLoaded: TEvent<TChapterLoadedArgs>;
-    FOnBibleChapterLoaded: TEvent<TBibleChapterLoadedArgs>;
-    FOnSearchCompleted: TEvent<TSearchSummary>;
-    FOnErrorOccurred: TEvent<TResultError>;           // єдина подія помилки (C-10)
-  public
-    constructor Create(const ALibrary: ILibrary; ACatalog: TLibraryCatalog;
-      const ASearchIndex: ISearchIndex; const ASettings: ISettings; const ALogger: ILogger);
-    destructor Destroy; override;
-
-    // ---- Фаза 1 старту (C-22) ----
-    procedure Start;                                  // дерево з каталогу → Checked без зниклих → позиція або Shelf (E-16)
-
-    // ---- Навігація (синхронно) ----
-    procedure ShowShelf(Category: TBookCategory); overload;
-    procedure ShowShelf(const TranslationId: TModuleId); overload;
-    procedure ShowToc(const ModuleId: TModuleId); overload;
-    procedure ShowToc(const Book: TBookRef); overload;
-    procedure OpenChapter(const Ref: TChapterRef); overload;      // + FindInChapter, якщо є активний пошук; + Save (R4-27)
-    procedure OpenChapter(const Ref: TBibleChapterRef); overload;
-    procedure NextChapter;                            // TLibraryCatalog.Neighbour: через межу книги Біблії (B-22),
-    procedure PreviousChapter;                        // але не через межу модуля — там ‹ › неактивні
-
-    // ---- Пошук (B-27, B-28, B-31; синхронно — C-21) ----
-    procedure SetChecked(const ModuleId: TModuleId; Value: Boolean);
-    procedure Search(const Text: string; WholeLibrary, ExactPhrase, WordForms: Boolean);
-    // R7 (B-34): вікно рядків активного пошуку. ModuleIds — одна книга / один переклад
-    // (soText) або книги однієї мови / один переклад (soRelevance). roError → банер
-    // (FOnErrorOccurred) і порожній масив. Без активного пошуку — порожній масив.
-    function FetchBookResults(const ModuleIds: TArray<TModuleId>; Order: TSearchOrder;
-      Offset, Count: Integer): TArray<TBookSearchResult>;
-    function FetchBibleResults(const ModuleIds: TArray<TModuleId>; Order: TSearchOrder;
-      Offset, Count: Integer): TArray<TBibleSearchResult>;
-    procedure OpenSearchResult(const Ref: TParagraphRef); overload;   // → OpenChapter, Focus = цей абзац
-    procedure OpenSearchResult(const Ref: TVerseRef); overload;
-
-    // ---- R8 (E-24): перехід на сторінку поточної книги (A.7) ----
-    function GoToScope(out Scope: TGoToScope): Boolean;      // чия сторінка; False — кнопка неактивна
-    function ResolveGoTo(const Text: string): TGoToTarget;   // на кожну зміну поля; читає базу, нічого не змінює
-    procedure GoToPage(const Target: TGoToTarget);           // gtOk → OpenChapter з Target; інакше нічого
-
-    // ---- Довідка для форми — усе з каталогу, для будь-якого модуля ----
-    function ModuleTitle(const ModuleId: TModuleId): string;
-    function ChapterTitle(const Ref: TChapterRef): string;           // B-20
-    function BookTitle(const Ref: TBookRef): string;
-    function BuildCitation(const Ref: TParagraphRef; const PageNumber, ParagraphOnPage: Integer): string; overload;  // E-13
-    function BuildCitation(const Ref: TVerseRef): string; overload;
-
-    // ---- Діагностика (View 3, A.6/A.7) ----
-    procedure ReportRenderProblem(const Msg: string);  // неповний рендер глави → лог, без банера (E-01)
-    procedure ReportUnexpected(const Msg: string);     // Application.OnException → лог + OnErrorOccurred(reUnexpected)
-
-    property View: TReaderView read FView;
-    property Position: TReadingPosition read FPosition;
-    property ActiveQuery: TSearchQuery read FActiveQuery;
-    property HasActiveQuery: Boolean read FHasActiveQuery;
-    property Catalog: TLibraryCatalog read FCatalog;   // Toc, крихти, доступність ‹ › — лише читання
-
-    property OnLibraryChanged: TEvent<TArray<TLibraryNode>> read FOnLibraryChanged;
-    property OnViewChanged: TEvent<TReaderView> read FOnViewChanged;
-    property OnChapterLoaded: TEvent<TChapterLoadedArgs> read FOnChapterLoaded;
-    property OnBibleChapterLoaded: TEvent<TBibleChapterLoadedArgs> read FOnBibleChapterLoaded;
-    property OnSearchCompleted: TEvent<TSearchSummary> read FOnSearchCompleted;
-    property OnErrorOccurred: TEvent<TResultError> read FOnErrorOccurred;
-  end;
-```
-
-```pascal
-unit Presentation.Views;
-
-interface
-
-uses Core.Contracts, Presentation.MainViewModel, Presentation.Theme;
-
-type
-  // Єдиний інтерфейс, через який композиційний корінь торкається форми (C-14).
-  IMainView = interface
-    ['{5E2C8A1B-3F6D-4C0E-9A7B-1D2E3F4A5B6C}']
-    // Settings і Theme — параметрами (R5): форма читає й пише геометрію, панелі,
-    // масштаб; Theme — реальне ім'я шрифту тексту після фази 0.
-    procedure Bind(ViewModel: TMainViewModel; const Settings: ISettings; const Theme: TReaderTheme);
-    procedure Unbind;             // відписка від подій + геометрія й панелі → Settings.Save
-  end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Presentation\Presentation.Views.pas` — `IMainView`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 **Що робить `Bind`.** Підписує обробники форми на шість подій ViewModel; ставить `Application.OnException` → `ViewModel.ReportUnexpected`; викликає `ApplyLocalization` (E-05); читає з `ISettings` геометрію вікна (обрізану до робочої області наявного монітора), стан панелей, крок масштабу; і аж тоді викликає `ViewModel.Start`. Вікно з'являється на `Application.Run` уже наповненим (E-16). `Unbind` знімає підписки й пише геометрію в `ISettings.Save`.
 
@@ -457,36 +275,7 @@ sequenceDiagram
 
 `TReadingPosition` оголошено в `Slovo_01` (Domain, §Спільне) — на нього посилається порт.
 
-```pascal
-// Core/Contracts. Порт — щоб ViewModel тестувався без файлів. Значення типізовані:
-// ViewModel не парсить рядки INI і не знає, що це INI.
-ISettings = interface
-  ['{9B4F2E7A-6C1D-4E8B-A3F5-7D0C1B2A3E4F}']
-  // [Ui]
-  function GetLanguage: string;                 // 'uk' | 'ru' | 'en'; дефолт 'uk' (R3-25, без автовизначення)
-  procedure SetLanguage(const Value: string);
-  function GetZoomStep: Integer;                // R6 (E-11): −4…+6, 0 = 20.5 px; поза межами → clamp
-  procedure SetZoomStep(Value: Integer);
-  function GetLeftPanelVisible: Boolean;  procedure SetLeftPanelVisible(Value: Boolean);
-  function GetRightPanelVisible: Boolean; procedure SetRightPanelVisible(Value: Boolean);
-  // [Window]
-  function GetWindowBounds(out Bounds: TRect; out Maximized: Boolean): Boolean;   // False = ще не збережено
-  procedure SetWindowBounds(const Bounds: TRect; Maximized: Boolean);
-  // [Reading] + [Positions] (E-07)
-  function GetLastPosition(out Position: TReadingPosition): Boolean;
-  procedure SetLastPosition(const Position: TReadingPosition);   // R6: пише Last І рядок [Positions]
-  function GetPosition(const ModuleId: TModuleId; out Position: TReadingPosition): Boolean;
-  procedure SetPosition(const Position: TReadingPosition);
-  // [Search] (B-27, B-28)
-  function GetCheckedModules: TArray<TModuleId>;  procedure SetCheckedModules(const Value: TArray<TModuleId>);
-  function GetSearchWholeLibrary: Boolean;        procedure SetSearchWholeLibrary(Value: Boolean);
-  function GetExactPhrase: Boolean;               procedure SetExactPhrase(Value: Boolean);
-  function GetWordForms: Boolean;                 procedure SetWordForms(Value: Boolean);
-  function GetResultOrder: TSearchOrder;          procedure SetResultOrder(Value: TSearchOrder);   // E-20; типово soText
-
-  procedure Save;                                // ніколи не кидає: read-only папка → лог один раз (D-04)
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Contracts.pas` — `ISettings`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 ```ini
 ; data\settings.ini — створюється при першому Save. Відсутній файл = усі дефолти.
@@ -607,52 +396,7 @@ startup.unexpected = Не вдалося запустити програму. П
 
 Presentation-клас без стану: вміст глави + тема + збіги → RTF-рядок, мапа абзаців, позиції збігів і `ExpectedChars`. **Уся глава — один документ** разом із заголовком, «Розділ N», лінією й епіграфом; поза ним лишаються крихти, навігатор збігів і смуга ‹ ›. **Підсвітка запікається при генерації**: зміна запиту чи поточного збігу → `Build` заново → `EM_STREAMIN` → прокрутка до збігу (`EM_EXSETSEL` + `EM_SCROLLCARET`). Масштаб — `EM_SETZOOM` над тим самим документом (E-11).
 
-```pascal
-type
-  // Presentation.Theme. Кольори й розміри — константи (A.1). У записі — лише те,
-  // що стає відомим на старті (E-04).
-  TReaderTheme = record
-    TextFont: string;            // 'EB Garamond' або fallback 'Georgia'
-    UiFont: string;              // 'Segoe UI' (R6)
-  end;
-
-  TParagraphRange = record       // мапа для «Копіювати з посиланням» (E-13)
-    LogicalIndex: Integer;       // для Біблії — VerseNumber
-    StartChar, Len: Integer;     // текст абзацу в координатах RichEdit — ПІСЛЯ маркера; Len = Length(Text)
-    MarkerLen: Integer;          // довжина префікса «⇥[71]⇥» / «⇥8⇥» перед StartChar; 0 — без маркера
-    PageNumber, ParagraphOnPage: Integer;
-  end;
-
-  THighlightRequest = record     // що підсвітити (E-08) — готові збіги з FTS
-    Hits: TArray<TParagraphHit>; // поточний збіг знає форма, не документ (R8-04)
-    class function None: THighlightRequest; static;
-  end;
-
-  TVerseHighlightRequest = record  // для Біблії — той самий принцип
-    Hits: TArray<TVerseHit>;
-    class function None: TVerseHighlightRequest; static;
-  end;
-
-  TChapterRtf = record
-    Rtf: string;
-    ExpectedChars: Integer;      // видимі символи: текст, маркери, по 1 на кожен \par
-    Paragraphs: TArray<TParagraphRange>;
-    HitStarts: TArray<Integer>;  // позиція першого збігу кожного Hits[i]; −1 — не в цій главі
-    MatchStarts: TArray<Integer>;   // позиція кожного підсвіченого слова, порядок документа — навігатор і прокрутка
-    HitFirstMatch: TArray<Integer>; // для Hits[i] — номер його першого слова в MatchStarts; −1 — немає
-    Where: string;               // 'PP:3' / 'ohienko-uk:GEN:3' — для рядка логу
-  end;
-
-  TChapterRtfBuilder = class
-  public
-    // ChapterLabel — уже локалізоване «Розділ N»: форма передає L('read.chapter', [N]),
-    // тож білдер не залежить від глобального локалізатора й лишається без стану.
-    class function Build(const Chapter: TChapterContent; const ChapterLabel: string;
-      const Theme: TReaderTheme; const Highlight: THighlightRequest): TChapterRtf; overload;
-    class function Build(const Chapter: TBibleChapterContent; const BookTitle, ChapterLabel: string;
-      const Theme: TReaderTheme; const Highlight: TVerseHighlightRequest): TChapterRtf; overload;
-  end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Presentation\Presentation.Theme.pas` — `TReaderTheme`; `Presentation\Presentation.ChapterRtf.pas` — `TParagraphRange`, `THighlightRequest`, `TVerseHighlightRequest`, `TChapterRtf`, `TChapterRtfBuilder`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 **Мапа символів (R6, R4-11).** Маркера посеред абзацу немає, тож позиція збігу в RichEdit = `StartChar + Offset` без поправок. `Text` перед записом у RTF проходить одну заміну, що **зберігає довжину**: CR, LF і TAB → пробіл; `\`, `{`, `}` екрануються (на кількість символів у контролі не впливає). Префікс маркера — до `StartChar`, тому він ніколи не потрапляє в підсвітку й легко вирізається для «Копіювати з посиланням».
 
@@ -791,19 +535,3 @@ end;
 | `startInSilence` | Не налаштування | — |
 | Результати Біблії й книг упереміш | Дві секції, Біблія — групами перекладів (B-27, B-31) | — |
 | Живий пошук під час набору (`onChange`) | Пошук по Enter (свідома зміна R3) | Sprint 3 разом із `CountPrefix` |
-
----
-
-## Відкриті питання View 4
-
-Закрито 2026-09-13: E-09, E-10, стратегія тестування (View 3, Частина C).
-Закрито 2026-09-20 (R5): бюджети (E-17), рендер (E-01), старт (C-22).
-Закрито 2026-10-30 (R6): усі 🔴/🟡 аудиту R4 — RTF (R4-07…R4-09, R4-11, R4-16…R4-19), форми слова (R4-21 → B-28, B-31), VST і клавіатура (R4-35…R4-44), налаштування (R4-20, R4-27, R4-28), копіювання (R4-51). Архітектурних питань View 4 не лишилось.
-
-## Наступні кроки
-
-- [x] View 4 — Presentation/UI: рішення E-01…E-17, B-27, B-28; контракти; локалізація; RTF-рендер
-- [x] Ревізія R5 — E-01, E-16, E-17, C.1 під `ILibrary` + каталог і синхронний пошук
-- [x] Ревізія R6 — закриття аудиту R4 (найпростіші варіанти; що відкладено — Частина F)
-- [ ] Sprint 1 — Core + Infra за View 1–3 з урахуванням B-27, B-28, B-31 (`ModuleIds`, стемовані таблиці, `FindInChapter`)
-- [ ] Sprint 2 — Shell за цим документом: форма, VST, RichEdit, банер, шрифт, settings, ZIP-поставка
