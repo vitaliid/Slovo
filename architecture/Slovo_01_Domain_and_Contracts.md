@@ -1,18 +1,6 @@
 # Slovo — Архітектурний Огляд
 
-> **Ревізія R2 — 2026-09-11.** `TChapterRef` розділено на адресу й опис; `TParagraphContent` отримав позицію маркера сторінки та номер абзацу на сторінці; інлайнові діапазони; `TResultError` розширено; `TSearchQuery.MaxResults`; GUID усім інтерфейсам; правило стабільного якоря абзацу та версія формату; `HybridIndex` → `Fts5SearchIndex`.
->
-> **Ревізія R3 — 2026-09-13** (за `Slovo_Audit_R3_2026-09-13.md`, усі пункти внесено 2026-09-13). R3-02: `TBookRef`/`TBookInfo`, `TBookInfo.ChapterCount`. R3-03: `TBookSearchResult.PageNumber`/`ParagraphOnPage`. R3-07: офсети — UTF-16 code units. R3-08: серії в `TModule`. R3-24: рантайм-`sqlite3.dll`. Скасування пошуку прибрано. **R3-06: уся бібліотека — одна база `library.db`**; глобальний пошук — у MVP; портативна поставка.
->
-> **Ревізія R4 — 2026-09-13 (View 4).** B-27: `TSearchQuery.ModuleIds`; видача — дві секції. B-28: `WordForms`. E-06: порт `ISettings`. E-09: лічильник у дереві — обчислюване поле.
->
-> **Ревізія R5 — 2026-09-20 (спрощення архітектури для MVP).** B-29: порт `ILibrary` + каталог у пам'яті замість реєстру й репозиторіїв. B-30: `ModuleId` глобально унікальний і незмінний. C-21: пошук синхронний. C-22: старт у дві фази. C-23: кілька екземплярів. E-01 переглянуто, E-17: бюджети прибрано. `TResultError` отримав `reUnexpected`.
->
-> **Ревізія R6 — 2026-10-30 (закриття аудиту R4, рішення Vitalii «спершу найпростіше»).** **B-31 (нове): форми слова — Snowball у власній `sqlite3.dll`, точні й стемовані FTS-таблиці на мову**; **B-28 переглянуто:** `WordForms` вибирає індекс, а не префікс. **E-08 переглянуто:** збіги в главі дає FTS — `ISearchIndex.FindInChapter`/`FindInBibleChapter`, нові типи `TParagraphHit`/`TVerseHit`. `TModule.ChapterCount` → **`ChildCount`** (R4-46). `TReadingPosition` перенесено сюди, у Domain, без дубльованого `ModuleId` (R4-28). E-01, E-04, E-07, E-11, E-13, C-01, D-08, D-09 уточнено. Таблицю «Обґрунтування» очищено від рядків, джерело яких — інші View (R4-54); B-16/B-25 без застарілого `ModuleInfo` (R4-55).
-
-> **Ревізія R7 — 2026-11-15 (перші дні користування, рішення Vitalii).** **B-34 — пошук у два кроки без ліміту:** `CountBook`/`CountBible` рахують усі збіги по главах і книгах Біблії, `SearchBook`/`SearchBible` віддають **вікно** рядків (`TSearchWindow`: порядок тексту або релевантність, `Offset`, `Count`). `MaxResults`, `TSearchPage` і `Truncated` прибрано — B-19 і E-12 скасовано. B-32, B-33 (дерево), E-18…E-20 (видача) — View 4.
-
-> **Ревізія R8 — 2026-11-20 (перехід на сторінку, рішення Vitalii).** **B-35:** `ILibrary.FindPage` — абзац, з якого починається сторінка оригіналу, і межі сторінок книги (`TPageLookup`); **E-24:** поле переходу `Ctrl+G` для поточної книги (View 4, A.7). **E-25:** фільтр дерева бібліотеки за назвою (A.3); **E-26:** кнопка «Знайти» в полі пошуку (A.4).
+> Історія ревізій цього документа — у git (`git log -- architecture/Slovo_01_Domain_and_Contracts.md`) і в документах аудитів `Slovo_Audit_R*`; тут лише чинний стан (R9-03).
 
 ## Про проєкт
 
@@ -284,214 +272,19 @@ graph LR
 
 ### Спільне
 
-```pascal
-// МОДУЛЬ (B-29) — книга або переклад Біблії як запис у таблиці Modules бази
-// library.db. Архітектурною одиницею (файл, реєстр, репозиторій) не є.
-// ModuleId глобально унікальний і незмінний (B-30). Формат: без '=', ',', ':';
-// не починається з ';' чи '[' — він ключ у settings.ini (View 4, C.2).
-TModuleId = type string;              // 'MB', 'GC', 'DA', 'synodal-ru', 'ohienko-uk'...
-
-TContentKind = (
-  ckBook,                              // будь-яка книга: СОП, історична, духовна, дослідження пророцтв
-  ckBibleTranslation                   // переклад Біблії
-);
-
-// Категорія книги — лише для групування дерева бібліотеки в UI.
-// bcDailyReadings — ПОЗА MVP: "Утренние чтения" мають іншу структуру (365 записів,
-// b_glava/glink3), ймовірно потребують адресації за датою. Заготовка без наповнення.
-TBookCategory = (
-  bcSpiritOfProphecy,    // Еллен Уайт — основний фокус застосунку
-  bcHistory,              // історичні релігійні книги
-  bcSpiritualLife,        // духовна література інших авторів
-  bcProphecyStudy,        // тлумачення пророцтв (Даниїл тощо)
-  bcDailyReadings          // "Утренние чтения" — ПОЗА MVP
-);
-
-TModule = record
-  Id: TModuleId;
-  Kind: TContentKind;
-  Category: TBookCategory;            // значущий лише для ckBook
-  Language: string;                   // ISO 639-1; R6 (B-31): вибирає стемовану таблицю пошуку
-  Title: string;
-  Author: string;                     // '' для перекладів Біблії
-
-  // Серії (B-25). Дерево в межах категорії: вузли серій за SeriesOrder, у кожному —
-  // модулі за SortOrder; потім модулі поза серією за Title. Правило сортування — у ViewModel.
-  Series: string;                     // код серії ('conflict-of-ages', 'testimonies'); '' = поза серією
-  SeriesTitle: string;                // назва вузла серії МОВОЮ КНИГИ, не ключ локалізації
-  SeriesOrder: Integer;               // порядок серій між собою; 0 поза серією
-  SortOrder: Integer;                 // позиція в межах серії; 0 поза серією
-
-  // E-09. Лічильник у дереві й на полиці: ckBook → кількість глав («73 розд.»),
-  // ckBibleTranslation → кількість книг («66 кн.»). У БАЗІ КОЛОНКИ НЕМАЄ — поле
-  // заповнює TLibraryCatalog з уже прочитаних Chapters/Books. R6 (R4-46): назва
-  // ChildCount («скільки дітей у дереві») чесна для обох видів; справжня кількість
-  // глав книги Біблії — TBookInfo.ChapterCount.
-  ChildCount: Integer;
-end;
-
-// Позиція читання (E-07). R6 (R4-28): оголошено тут, у Domain — на неї посилається
-// порт ISettings, а Core на Presentation не залежить. ModuleId — у Chapter або
-// BibleChapter.Book залежно від Kind; верхнього дубля немає.
-TReadingPosition = record
-  Kind: TContentKind;
-  Chapter: TChapterRef;               // ckBook
-  BibleChapter: TBibleChapterRef;     // ckBibleTranslation
-  function ModuleId: TModuleId;       // Chapter.ModuleId або BibleChapter.Book.ModuleId за Kind
-end;
-
-// R8 (B-35). Куди веде «перейти на сторінку N» у книзі. Found = False — N поза
-// FirstPage..LastPage; LastPage = 0 — у книзі немає номерів сторінок узагалі.
-TPageLookup = record
-  Found: Boolean;
-  Paragraph: TParagraphRef;           // перший абзац сторінки або той, усередині якого вона починається
-  StartsInside: Boolean;              // сторінка починається посеред Paragraph — маркера [N] у тексті немає
-  FirstPage, LastPage: Integer;       // найменший і найбільший StartPageNumber книги; 0 — сторінок немає
-end;
-
-// Result-тип — лише для одиничних методів і пошуку (A-06).
-TResultError = (
-  reNone,
-  reNotFound,           // глава/модуль не знайдено — очікуваний стан
-  reModuleCorrupted,    // SQLite-файл пошкоджено
-  reIOFailure,          // диск/файл недоступний
-
-  // Додано ревізією R2. Без них кожна з ситуацій нижче мапилась на reModuleCorrupted.
-  reInvalidQuery,       // R6: лише синтаксис FTS5, що прорвався крізь санітизацію; порожній
-                        // запит і порожній скоуп — не помилки, а рядок стану форми (View 4, A.4)
-  reUnsupportedModule,  // вид модуля не відповідає операції; SQL його не перевіряє (R4-23) —
-                        // лишається для захисних перевірок у Core/ViewModel
-  reUnsupportedSchema,  // SchemaVersion бази новіша за відому застосунку; лише у фазі 0 (C-22)
-
-  // Додано ревізією R5 (у кінець — append-only).
-  reUnexpected          // Application.OnException → лог + банер (View 3, A.6)
-);
-
-// R2 мав третій стан roCancelled; скасування прибрано в R3. Коли повернеться
-// CountPrefix (Sprint 3) — roCancelled додається В КІНЕЦЬ.
-// R6 (R4-82): roError ПЕРШИМ — нульова ініціалізація record'а (Default(TResult<T>),
-// забутий Outcome) читається як помилка, а не як тихий успіх. Enum не зберігається
-// у форматі бази, тож порядок можна міняти вільно.
-TResultOutcome = (roError, roSuccess);
-
-TResult<T> = record
-  Outcome: TResultOutcome;
-  Value: T;              // валідне лише при roSuccess
-  Error: TResultError;   // валідне лише при roError
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Domain.pas` — `TModuleId`, `TContentKind`, `TBookCategory`, `TModule`, `TReadingPosition`, `TPageLookup`, `TResultError`, `TResultOutcome`, `TResult`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 ### Книга (Book) — основна модель, MVP-пріоритет
 
 Охоплює книги Духа пророцтва (Еллен Уайт) та інші категорії з бібліотеки «Исследуя Слово» (`history`, `spiritual`, `prophecy`) — структурно ідентичні на рівні глава/абзац (підтверджено аналізом CHM-корпусу: 962 файли, 39 книг EGW). Новий парсер лише наповнює той самий `TChapterContent`/`TParagraphContent`.
 
-```pascal
-// АДРЕСА глави — і тільки адреса (B-20).
-TChapterRef = record
-  ModuleId: TModuleId;
-  ChapterOrder: Integer;              // порядок глави в книзі (для навігації)
-end;
-
-// Те, що потрібно ДЕРЕВУ БІБЛІОТЕКИ: адреса + назва. Саме це тримає TLibraryCatalog.Chapters.
-TChapterInfo = record
-  Ref: TChapterRef;
-  Title: string;                      // 'Блаженства', 'На склоне горы'...
-end;
-
-TParagraphKind = (
-  pkChapterTitle,      // Назва ГЛАВИ. Джерело: <p class="glava">. Перший параграф глави.
-  pkSubChapterTitle,    // Назва ПІДГЛАВИ у файлах-компіляціях (T1-T9, SM1-SM3). Джерело: <p class="glava2">.
-                        // Теж перший параграф щойно розпочатої глави; різниця з pkChapterTitle —
-                        // лише для стилізації в UI.
-  pkEpigraph,           // Курсивна цитата одразу під заголовком глави. Джерело: <p><i>...</i></p>.
-                        // E-10: посилання на вірш лишається всередині Text (IMP-6 виробника).
-  pkSectionHeading,     // Жирний ПІДЗАГОЛОВОК ПОСЕРЕД глави (не нова глава!). Джерело: <p><b>…</b></p>.
-  pkSourceCitation,     // Джерело фрагмента тексту (видання + дата), курсивом.
-  pkPageMarker,         // ТЕХНІЧНИЙ. Маркер сторінки оригіналу <p><b><A NAME=PAGEn>[n]</A></b></p>.
-                        // НЕ потрапляє у TChapterContent.Paragraphs — «витрачається» при парсингу,
-                        // лишаючи StartPageNumber/PageBreakOffset і скидаючи ParagraphOnPage.
-  pkText                // Звичайний абзац тексту.
-);
-
-// class="glink" (внутрішня навігація файлу) відкидається при імпорті (B-03).
-
-TParagraphRef = record
-  Chapter: TChapterRef;
-  LogicalIndex: Integer;              // послідовний номер ЛОГІЧНОГО (не HTML) абзацу в главі
-end;
-
-// Інлайновий діапазон форматування (B-18). Пишеться імпортером, у MVP НЕ рендериться.
-TInlineSpanKind = (iskBold, iskItalic);
-
-TInlineSpan = record
-  StartOffset: Integer;               // від початку Text; UTF-16 code units, від нуля (B-24)
-  Len: Integer;                       // R6 (R4-81): не Length — не затіняє інтринсик; колонка в базі — Spans.Length
-  Kind: TInlineSpanKind;
-end;
-
-TParagraphContent = record
-  Ref: TParagraphRef;
-  Kind: TParagraphKind;
-  Text: string;                       // чистий текст, БЕЗ inline-розмітки
-  StartPageNumber: Integer;           // сторінка оригіналу, де абзац ПОЧИНАЄТЬСЯ
-  PageBreakOffset: Integer;           // B-17: де стояв маркер наступної сторінки; −1 — не перетинає.
-                                       // UTF-16 code units, від нуля. R6: у MVP не рендериться
-  ParagraphOnPage: Integer;           // B-17: друга половина посилання GC 595.2
-  InlineSpans: TArray<TInlineSpan>;   // порожній масив — звичайна ситуація
-end;
-
-TChapterContent = record
-  Ref: TChapterRef;
-  Title: string;                           // назва глави тут доречна: це вже КОНТЕНТ, а не адреса
-  Paragraphs: TArray<TParagraphContent>;   // pkPageMarker сюди НЕ потрапляє; впорядковано за
-                                            // LogicalIndex — реалізація ILibrary пише ORDER BY явно
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Domain.pas` — `TChapterRef`, `TChapterInfo`, `TParagraphKind`, `TParagraphRef`, `TInlineSpanKind`, `TInlineSpan`, `TParagraphContent`, `TChapterContent`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 **Звідки беруться ці абзаци.** Правила розбору вихідного HTML — відповідальність виробника бази (`Slovo_Import_Deferred.md`). Домен фіксує лише результат: які `Kind` існують і що вони означають.
 
 ### Біблія — допоміжна модель
 
-```pascal
-TBookCode = type string;              // OSIS/USFM: 'GEN', 'MAT'...
-
-// АДРЕСА книги Біблії — і тільки адреса (B-20, R3-02).
-TBookRef = record
-  ModuleId: TModuleId;
-  BookCode: TBookCode;
-end;
-
-// Те, що потрібно ДЕРЕВУ й НАВІГАЦІЇ. Саме це тримає TLibraryCatalog.Books.
-TBookInfo = record
-  Ref: TBookRef;
-  OrderInModule: Integer;             // порядок книги в цьому перекладі
-  DisplayTitle: string;               // 'Буття', 'Бытие', 'Genesis'
-  // B-22: скільки глав у книзі В ЦЬОМУ МОДУЛІ. Глави — 1..ChapterCount без пропусків.
-  // Навігація «наступна глава»: ChapterNumber < ChapterCount → та сама книга, +1;
-  // інакше → перша глава книги з наступним OrderInModule.
-  ChapterCount: Integer;
-end;
-
-TBibleChapterRef = record
-  Book: TBookRef;
-  ChapterNumber: Integer;             // 1..TBookInfo.ChapterCount
-end;
-
-TVerseRef = record
-  Chapter: TBibleChapterRef;
-  VerseNumber: Integer;
-end;
-
-TVerseContent = record
-  Ref: TVerseRef;
-  Text: string;
-end;
-
-TBibleChapterContent = record
-  Ref: TBibleChapterRef;
-  Verses: TArray<TVerseContent>;      // впорядковано за VerseNumber — ORDER BY явно
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Domain.pas` — `TBookCode`, `TBookRef`, `TBookInfo`, `TBibleChapterRef`, `TVerseRef`, `TVerseContent`, `TBibleChapterContent`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 Назву книги для результатів пошуку ViewModel бере з каталогу (`TLibraryCatalog.BookTitle`) — для будь-якого перекладу; `JOIN Books` у пошуковому запиті не потрібен.
 
@@ -499,139 +292,15 @@ end;
 
 Усе, що потрібно дереву, полиці, змісту, крихтам, навігації ‹ › і підписам у видачі, — в одному незмінному об'єкті. Його створює `ILibrary.LoadCatalog` у фазі 0 старту (C-22), ним володіє композиційний корінь; ViewModel і `Fts5SearchIndex` лише читають. Вміст глав у каталог не входить.
 
-```pascal
-// Core. Чисті дані + пошук у пам'яті; незмінний після конструктора.
-TLibraryCatalog = class
-private
-  FModules: TArray<TModule>;
-  FChapters: TDictionary<TModuleId, TArray<TChapterInfo>>;
-  FBooks: TDictionary<TModuleId, TArray<TBookInfo>>;
-public
-  // Групує масиви за ModuleId і рахує TModule.ChildCount (E-09):
-  // ckBook — кількість глав, ckBibleTranslation — кількість книг.
-  constructor Create(const AModules: TArray<TModule>; const AChapters: TArray<TChapterInfo>;
-    const ABooks: TArray<TBookInfo>);
-  destructor Destroy; override;
-
-  property Modules: TArray<TModule> read FModules;               // порядок дерева — ViewModel (B-25)
-  function FindModule(const Id: TModuleId; out Module: TModule): Boolean;
-  function Chapters(const Id: TModuleId): TArray<TChapterInfo>;  // ckBook, за ChapterOrder
-  function Books(const Id: TModuleId): TArray<TBookInfo>;        // ckBibleTranslation, за OrderInModule
-
-  function ChapterTitle(const Ref: TChapterRef): string;         // B-20: видача, крихти
-  function BookTitle(const Ref: TBookRef): string;
-
-  function IsValid(const Ref: TChapterRef): Boolean; overload;
-  function IsValid(const Ref: TBibleChapterRef): Boolean; overload;   // 1..TBookInfo.ChapterCount
-
-  // Сусідня глава: Delta = +1 / −1. Для Біблії — через межу книги (B-22).
-  // False — за межею модуля: межу модуля навігація не перетинає, ‹ › неактивні.
-  function Neighbour(const Ref: TChapterRef; Delta: Integer; out Target: TChapterRef): Boolean; overload;
-  function Neighbour(const Ref: TBibleChapterRef; Delta: Integer; out Target: TBibleChapterRef): Boolean; overload;
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Catalog.pas` — `TLibraryCatalog`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 ### Пошук
 
-```pascal
-TSearchQuery = record
-  // B-27: множина модулів. Порожній масив = ВСЯ БІБЛІОТЕКА; непорожній — лише ці модулі.
-  // ViewModel перед SearchBook лишає тут лише ckBook-модулі, перед SearchBible — лише
-  // переклади; якщо після фільтрації порожньо — виклику немає (R4-01).
-  ModuleIds: TArray<TModuleId>;
-  Text: string;                       // сирий текст користувача; санітизація — справа Infrastructure
-  ExactPhrase: Boolean;               // фраза в точному порядку слів
-
-  // B-28 (переглянуто R6): «Враховувати форми слова» вибирає ІНДЕКС — стемовані
-  // таблиці Snowball замість точних (B-31). З ExactPhrase незалежний: обидва разом —
-  // фраза з основ слів.
-  WordForms: Boolean;
-end;                                  // R7 (B-34): MaxResults прибрано — ліміту немає
-
-// R7 (B-34). Порядок рядків у вікні видачі.
-TSearchOrder = (
-  soText,         // як у книзі: ChapterOrder, LogicalIndex / книга Біблії, глава, вірш
-  soRelevance     // bm25 таблиці
-);
-
-// R7 (B-34). Вікно видачі: Count рядків, починаючи з Offset, у порядку Order.
-TSearchWindow = record
-  Order: TSearchOrder;
-  Offset: Integer;                    // від нуля
-  Count: Integer;                     // > 0; усе <= 0 — порожній масив без запиту
-end;
-
-// R7 (B-34). Кількість збігів у главі книги / у книзі перекладу. У масиві лише
-// одиниці, що мають збіги; у межах модуля — за зростанням ChapterOrder /
-// OrderInModule. Порядок модулів не визначений — його дає каталог (View 4).
-TBookHitCount = record
-  ModuleId: TModuleId;
-  ChapterOrder: Integer;
-  Count: Integer;
-end;
-
-TBibleHitCount = record
-  ModuleId: TModuleId;
-  BookCode: TBookCode;
-  Count: Integer;
-end;
-
-// Snippet НЕ містить HTML (R2): FTS5 обгортає збіг службовими маркерами (View 2),
-// Presentation отримує готові межі підсвітки.
-TSearchHighlight = record
-  StartOffset: Integer;                     // у Snippet або Text; UTF-16 code units, від нуля (B-24)
-  Len: Integer;                             // R6 (R4-81)
-end;
-
-TBookSearchResult = record
-  Ref: TParagraphRef;
-  PageNumber: Integer;                      // B-23: = StartPageNumber абзацу; 0 — без сторінкової системи
-  ParagraphOnPage: Integer;
-  Snippet: string;                          // чистий текст фрагмента, без розмітки
-  Highlights: TArray<TSearchHighlight>;
-end;
-
-TBibleSearchResult = record
-  Ref: TVerseRef;
-  Snippet: string;
-  Highlights: TArray<TSearchHighlight>;
-end;
-
-// Збіги в одній главі (E-08, R6): абзац + межі збігів у його Text. Порядок — як у главі.
-TParagraphHit = record
-  LogicalIndex: Integer;
-  Highlights: TArray<TSearchHighlight>;     // офсети в TParagraphContent.Text
-end;
-
-TVerseHit = record
-  VerseNumber: Integer;
-  Highlights: TArray<TSearchHighlight>;     // офсети в TVerseContent.Text
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Domain.pas` — `TSearchQuery`, `TSearchOrder`, `TSearchWindow`, `TBookHitCount`, `TBibleHitCount`, `TSearchHighlight`, `TBookSearchResult`, `TBibleSearchResult`, `TParagraphHit`, `TVerseHit`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 ### Пошук — контракт
 
-```pascal
-// CountPrefix (живий лічильник під час набору) навмисно ВІДСУТНІЙ — Sprint 3 (View 2).
-ISearchIndex = interface
-  ['{0B1B7C4E-6C2A-4D0E-9C1F-2A5D3E7B4A11}']
-  // R7 (B-34), крок 1: скільки збігів у кожній главі / книзі Біблії — по ВСІХ
-  // збігах скоупу, без snippet(). Query.ModuleIds: порожній = уся бібліотека (B-27).
-  function CountBook(const Query: TSearchQuery): TResult<TArray<TBookHitCount>>;
-  function CountBible(const Query: TSearchQuery): TResult<TArray<TBibleHitCount>>;
-  // R7 (B-34), крок 2: вікно рядків зі сніпетами. Query.ModuleIds тут НЕПОРОЖНІЙ, і
-  // всі його модулі — однієї FTS-таблиці (однієї мови, B-31): ранги й Offset мають
-  // сенс лише в межах однієї таблиці. Порушення — reInvalidQuery.
-  //   soText      — ViewModel передає один модуль: збіги книги / перекладу підряд;
-  //   soRelevance — книги однієї мови або один переклад.
-  function SearchBook(const Query: TSearchQuery; const Window: TSearchWindow): TResult<TArray<TBookSearchResult>>;
-  function SearchBible(const Query: TSearchQuery; const Window: TSearchWindow): TResult<TArray<TBibleSearchResult>>;
-  // R6 (E-08): той самий MATCH і та сама таблиця, обмежені однією главою.
-  // Query.ModuleIds ігнорується — модуль задає Ref.
-  function FindInChapter(const Query: TSearchQuery; const Ref: TChapterRef): TResult<TArray<TParagraphHit>>;
-  function FindInBibleChapter(const Query: TSearchQuery; const Ref: TBibleChapterRef): TResult<TArray<TVerseHit>>;
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Contracts.pas` — `ISearchIndex`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 Усі шість методів синхронні (C-08, C-21). **Виняток із правила «масиви без `TResult`»** (A-06): `Count*`, `Search*` і `Find*` загорнуті в `TResult`, щоб апаратна помилка (пошкоджена база, синтаксис FTS5) приїхала як `roError` тим самим шляхом до банера, що й помилка читання глави (C-09). Масиви каталогу — голий `TArray<T>`.
 
@@ -639,33 +308,7 @@ end;
 
 ## Contracts (Core/Contracts)
 
-```pascal
-// B-29: один порт замість IModuleRegistry + IBookRepository + IBibleContentRepository.
-ILibrary = interface
-  ['{CA78078A-183F-4827-AB54-78C72F217C95}']
-  // Один раз, у фазі 0 старту (C-22); викликач володіє результатом.
-  // Три запити: Modules, усі Chapters, усі Books (View 2). Збій — виняток (A-07).
-  function LoadCatalog: TLibraryCatalog;
-  function GetChapterContent(const Ref: TChapterRef): TResult<TChapterContent>;
-  function GetBibleChapter(const Ref: TBibleChapterRef): TResult<TBibleChapterContent>;
-  // R8 (B-35): куди веде «сторінка N» у книзі (View 2, «Запити каталогу й вмісту»).
-  // Сторінки N у книзі немає — roSuccess з Found = False; reNotFound — немає модуля.
-  function FindPage(const ModuleId: TModuleId; PageNumber: Integer): TResult<TPageLookup>;
-end;
-
-// Легкий cross-cutting порт діагностики (View 3, A.7). Core сам НЕ логує —
-// викликають Infrastructure-реалізації там, де апаратна помилка перетворюється на TResultError.
-ILogger = interface
-  ['{1D74C0A9-5B62-4E38-A7D1-0C9E4B83F605}']
-  // КОНТРАКТ (C-18): LogError не має права кинути виняток за жодних обставин.
-  procedure LogError(const Source, Msg: string);
-end;
-
-// E-06: ISettings — порт налаштувань користувача (мова, крок масштабу, панелі,
-// геометрія вікна, позиції читання TReadingPosition, скоуп пошуку). Оголошення й
-// формат data\settings.ini — View 4, C.2. Реалізація — Infra.Settings.IniSettings.
-// Save ніколи не кидає виняток.
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Core\Core.Contracts.pas` — `ILibrary`, `ILogger`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 *(`ISearchIndex` — розділ «Пошук — контракт» вище. `IAnnotationStore` — навмисно відсутній, поза MVP.)*
 
@@ -681,37 +324,3 @@ end;
 | `Infra.Settings.IniSettings` | `ISettings` | `data\settings.ini` через `TMemIniFile` (View 4, C.2) |
 
 **Розташування на диску** (портативна поставка, View 3): усе поруч з EXE. `library.db` — тільки читання; `data\` — єдине writable-місце. Якщо директорія програми read-only — застосунок працює без логу й налаштувань і попереджає один раз (фаза 0, C-22).
-
----
-
-## Відкриті питання (усі закриті на цьому View)
-
-1. ~~Multi-chapter-per-file книги (`SM1-SM3`, `T1-T9`)~~ — **ВИРІШЕНО** (B-05).
-2. ~~`TSearchResult.Ref`~~ — **ВИРІШЕНО (Варіант Б):** два методи `SearchBook`/`SearchBible`, кожен зі своїм типом результату (B-10).
-3. ~~Джерело `Snippet`~~ — **ВИРІШЕНО** (B-07): `snippet()` FTS5 на льоту.
-4. ~~Lifecycle репозиторіїв~~ — **ВИРІШЕНО, переглянуто в R3 і R5:** одна read-only конекція на сеанс (C-02); репозиторіїв немає (B-29), фону немає (C-21).
-5. ~~Незавершений розділ «Hybrid Build-time Index»~~ — **ВИРІШЕНО:** одна база = увесь контент + точні й стемовані FTS5-індекси (B-09, B-31), що збираються `rebuild` при збірці бази (B-08); `Fts5SearchIndex` конекцій не тримає — працює на спільній.
-6. ~~Структура `utr_chtenia`~~ — **ВИНЕСЕНО ЗА MVP** (`bcDailyReadings` — заготовка).
-
----
-
-## Наступні кроки
-
-- [x] Закрити питання 1–6 View 1
-- [x] View 2 — Data/Storage view (SQLite-схема `library.db`, FTS5)
-- [x] View 3 — Process / Deployment view
-- [x] Аудит R2 і ревізія R2
-- [x] **View 4 — Presentation/UI view** (`Slovo_04_Presentation_UI.md`)
-- [x] Ревізія R5 — `ILibrary` + каталог (B-29), B-30, C-21, C-22, C-23, E-01, E-17
-- [x] Ревізія R6 — Snowball (B-31, B-28), `FindInChapter` (E-08), `ChildCount`, `TReadingPosition` у Domain; аудит R4 закрито
-- [ ] Sprint 1 — Core + Infra (перший крок — збірка `sqlite3.dll` зі Snowball, View 2)
-- [ ] Виробництво бази (імпортер) — **окремий проєкт**, `Slovo_Import_Deferred.md`
-
----
-
-## Відкриті питання, внесені ревізією R2 — усі закрито
-
-**R2-1. ~~Пошук — у межах одного модуля~~ — закрито в R3** (B-09, B-27).
-**R2-2. ~~Presentation/UI view не існує~~ — закрито в R4** (`Slovo_04`).
-**R2-3. ~~Бюджети продуктивності не задані~~ — закрито в R4, прибрано з MVP у R5** (E-17).
-**R2-4 і R2-5** (кількість модулів; golden-тести парсера) — у `Slovo_Import_Deferred.md` (IMP-3, IMP-4).
