@@ -55,8 +55,9 @@ uses
   Infrastructure.SQLite3.Api;
 
 const
-  // mmap covers the whole read-only file; pages are read on demand (Slovo_02).
-  MmapSizeBytes = 512 * 1024 * 1024;
+  // No PRAGMA mmap_size (R8-13): with a mapped file a read error - a pulled USB
+  // stick, a network drive gone - is an OS exception that kills the process;
+  // through the page cache it is SQLITE_IOERR -> reIOFailure -> the banner.
   // Negative = KiB. One connection, so a moderate cache is enough.
   CacheSizeKiB = 16 * 1024;
 
@@ -112,7 +113,6 @@ begin
   try
     // Busy timeout 0: a read-only file with journal_mode=DELETE is never locked by us.
     FConnection := TSQLiteDatabase.Create(AFileName, omReadOnly, 0);
-    FConnection.Execute(Format('PRAGMA mmap_size = %d;', [MmapSizeBytes]));
     FConnection.Execute(Format('PRAGMA cache_size = -%d;', [CacheSizeKiB]));
 
     // The first real read: a file that is not a database fails right here (NOTADB).
