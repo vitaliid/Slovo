@@ -1,16 +1,6 @@
 # Slovo — Архітектурний Огляд — View 3: Process View / Deployment View
 
-> **Ревізія R2 — 2026-09-11.** Скасування пошуку ініціює UI-потік; порядковий номер запиту; лічильник задач «у польоті» у ViewModel; власність `Fts5SearchIndex`, шляхи (`ParamStr(0)`), порядок знищення форми й кореня, створення директорії логу та захист логера від власних винятків.
->
-> **Ревізія R3 — 2026-09-13** (за `Slovo_Audit_R3_2026-09-13.md`). R3-24: SQLite — рантайм-`sqlite3.dll` за повним шляхом. Скасування пошуку прибрано (пошук лише по кнопці/Enter). **R3-06: одна база `library.db` + портативна поставка** — усе поруч з EXE, `data\` — єдине writable-місце.
->
-> **Ревізія R4 — 2026-09-13 (View 4).** `ISettings` у композиційному корені (E-06); один пошук користувача = `SearchBook` + `SearchBible` (B-27); `fonts\` і `data\settings.ini` у поставці; тексти банера — ключі `error.*`. Додано **Частину C — стратегію тестування**.
->
-> **Ревізія R5 — 2026-09-20 (спрощення для MVP).** Пошук синхронний в UI-потоці (C-21): без `TTask`, `TThread.Queue`, токена життя, лічильника задач, bounded wait і другої конекції. Старт у дві фази (C-22). `ILibrary` і каталог у пам'яті (B-29). Кілька екземплярів (C-23); лок логера знято. Бюджети продуктивності прибрано (E-17).
->
-> **Ревізія R6 — 2026-10-30 (закриття аудиту R4).** **Власна `sqlite3.dll` з `fts5-snowball`** — форми слова (B-31): D-08 переглянуто, фаза 0 перевіряє ще й токенізатор (`startup.wrongSqlite`). `Fts5SearchIndex` отримує каталог (мови модулів). Порожній запит і порожній скоуп перевіряє форма — рядок стану, не банер (R4-24); A.5 оновлено. Глава з активним пошуком — `FindInChapter` (E-08), A.4 оновлено. Шрифти — лише EB Garamond, 3 файли, без `RemoveFontResourceEx` (E-04). `Save` налаштувань — при виході й при зміні глави (R4-27). Тести (Частина C) — під стемовані таблиці. Обґрунтування рішень реєстру тут лише там, де це View — їхнє джерело (R4-54).
-
-> **Ревізія R7 — 2026-11-15 (B-34).** Сценарій пошуку A.5: `Search` лише рахує збіги (`CountBook`/`CountBible`), рядки видачі форма бере вікнами під час гортання (`FetchBookResults`/`FetchBibleResults`). Ліміту й `Truncated` немає.
+> Історія ревізій цього документа — у git (`git log -- architecture/Slovo_03_Runtime_Threading_Deployment.md`) і в документах аудитів `Slovo_Audit_R*`; тут лише чинний стан (R9-03).
 
 Продовження [01 — Домен і контракти](Slovo_01_Domain_and_Contracts.md) та [02 — Сховище: SQLite + FTS5](Slovo_02_Storage_SQLite_FTS5.md). Тут — композиційний корінь, потоки виконання і як усе це розгортається на диску користувача.
 
@@ -44,197 +34,9 @@
 
 Дві фази (C-22), ручний constructor injection, порядок побудови — знизу вгору за залежностями. `Create` не робить нічого, що може впасти; усе, від чого залежить робота, перевіряє `OpenLibrary`.
 
-```pascal
-unit App.CompositionRoot;
+> **Оголошення — в коді, тут не дублюються (R9-03):** `App.CompositionRoot.pas` — `TCompositionRoot`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
-interface
-
-uses
-  System.SysUtils, System.IOUtils, Winapi.Windows,
-  Core.Domain, Core.Contracts,
-  Infrastructure.SQLite3.Api, Infra.Logging.FileLogger, Infra.Settings.IniSettings,
-  Infra.SQLite.LibraryDatabase, Infra.SQLite.LibraryReader, Infra.Search.Fts5SearchIndex,
-  Presentation.Localization, Presentation.Fonts, Presentation.Theme,
-  Presentation.MainViewModel, Presentation.Views;
-
-type
-  TCompositionRoot = class
-  private
-    FExeDir, FDataDir: string;
-    FDataWritable: Boolean;
-
-    FLogger: ILogger;
-    FSettings: ISettings;
-    FFonts: TPrivateFonts;              // E-04: AddFontResourceEx(FR_PRIVATE), лише EB Garamond
-    FTheme: TReaderTheme;               // реальне ім'я шрифту тексту або fallback
-
-    FDatabase: TLibraryDatabase;        // ОДНА конекція на сеанс — для всього (C-02, C-21); володіє корінь
-    FLibrary: ILibrary;                 // B-29: каталог і вміст глав
-    FCatalog: TLibraryCatalog;          // незмінний після фази 0; володіє корінь, інші лише читають
-    FSearchIndex: ISearchIndex;         // на тій самій конекції; мови модулів — з каталогу (B-31)
-
-    FMainViewModel: TMainViewModel;
-
-    function Fail(const MessageKey: string): Boolean;              // MessageBox(L(Key)) → False
-    procedure ShowStartupMessage(const MessageKey: string; Flags: UINT);
-  public
-    constructor Create;                                            // нічого фатального
-    destructor Destroy; override;
-
-    function OpenLibrary: Boolean;                                 // фаза 0; False — повідомлення показано, виходимо
-    procedure BindMainForm(const View: IMainView);                 // фаза 1 (C-14)
-    procedure UnbindMainForm(const View: IMainView);
-    procedure ReportFatal(E: Exception);                           // виняток поза Application.Run
-  end;
-
-implementation
-
-constructor TCompositionRoot.Create;
-begin
-  inherited;
-
-  // ШЛЯХИ. Усе поруч з EXE (портативна поставка). Від ParamStr(0), НЕ від CWD:
-  // ярлик із заповненим "Start in" інакше ламав би запуск.
-  FExeDir  := TPath.GetDirectoryName(ParamStr(0));
-  FDataDir := TPath.Combine(FExeDir, 'data');
-
-  // 1. data\ — один раз тут: ForceDirectories + пробний запис і видалення
-  //    тимчасового файлу. Результат вирішує лише одне — чи попередити користувача.
-  FDataWritable := EnsureWritableDir(FDataDir);
-
-  // 2. Логер — першим із сервісів: решта логує апаратні помилки в місці ловлі.
-  FLogger := TFileLogger.Create(TPath.Combine(FDataDir, 'slovo.log'));
-
-  // 3. Налаштування — до мови, бо мова зберігається в них (E-06).
-  FSettings := TIniSettings.Create(TPath.Combine(FDataDir, 'settings.ini'), FLogger);
-
-  // 4. Мова інтерфейсу (R3-25) — до першого тексту, включно з MessageBox фази 0.
-  LoadLanguage(TPath.Combine(FExeDir, 'lang'), FSettings.GetLanguage, FLogger);
-
-  // 5. Шрифт тексту (E-04) — до створення форми. Відсутній файл → Georgia, рядок у лог.
-  //    UI — системний Segoe UI, нічого не вантажиться.
-  FFonts := TPrivateFonts.Create(TPath.Combine(FExeDir, 'fonts'), FLogger);
-  FTheme := FFonts.ResolveTheme;
-end;
-
-function TCompositionRoot.OpenLibrary: Boolean;
-var
-  OpenError: TResultError;
-begin
-  // 6. sqlite3.dll — лише звідси, за повним шляхом, з перевіркою FTS5 (D-08).
-  if not TSQLite3Api.TryLoad(TPath.Combine(FExeDir, 'sqlite3.dll'), FLogger) then
-    Exit(Fail('startup.noSqlite'));
-
-  // 7. library.db: SQLITE_OPEN_READONLY, шлях — UTF-8, перевірка Meta.SchemaVersion (B-16).
-  FDatabase := TLibraryDatabase.Create(FLogger);
-  if not FDatabase.Open(TPath.Combine(FExeDir, 'library.db'), OpenError) then
-    case OpenError of
-      reUnsupportedSchema: Exit(Fail('startup.unsupportedSchema'));
-      reModuleCorrupted:   Exit(Fail('startup.libraryCorrupted'));
-    else
-      Exit(Fail('startup.noLibrary'));   // немає або недоступна — найчастіше запуск прямо з ZIP
-    end;
-
-  // 7a. R6 (B-31): стемовані таблиці відкриваються лише з DLL, у якій є snowball.
-  //     Пробний MATCH на кожній *Stem_*; «no such tokenizer» = не та DLL.
-  if not FDatabase.CheckStemTokenizer then
-    Exit(Fail('startup.wrongSqlite'));
-
-  // 8. Каталог — один раз на сеанс (B-29): модулі, глави, книги Біблії.
-  FLibrary := TLibrary.Create(FDatabase, FLogger);
-  try
-    FCatalog := FLibrary.LoadCatalog;
-  except
-    on E: Exception do
-    begin
-      FLogger.LogError('Startup', E.ClassName + ': ' + E.Message);
-      Exit(Fail('startup.libraryCorrupted'));
-    end;
-  end;
-  if Length(FCatalog.Modules) = 0 then
-    Exit(Fail('startup.noLibrary'));
-
-  // 9. Пошук — на тій самій конекції (C-21); каталог дає мови модулів (B-31).
-  FSearchIndex := TFts5SearchIndex.Create(FDatabase, FCatalog, FLogger);
-
-  // 10. Read-only папка — не вихід, одне попередження (D-04).
-  if not FDataWritable then
-    ShowStartupMessage('startup.readOnlyFolder', MB_ICONWARNING);
-
-  // 11. ViewModel отримує лише порти й каталог.
-  FMainViewModel := TMainViewModel.Create(FLibrary, FCatalog, FSearchIndex, FSettings, FLogger);
-  Result := True;
-end;
-
-destructor TCompositionRoot.Destroy;
-begin
-  // Зворотний порядок. Задач у польоті немає (C-21) — нічого не чекаємо.
-  FMainViewModel.Free;        // першим: тримає підписки й посилання на каталог
-  FSearchIndex := nil;        // тримає посилання на каталог — до його звільнення
-  FLibrary := nil;
-  FCatalog.Free;
-  FDatabase.Free;             // після всіх, хто працює на її конекції
-  FFonts.Free;                // RemoveFontResourceEx НЕ викликає — Windows знімає FR_PRIVATE сама (E-04)
-  FSettings := nil;           // Save уже викликано з Unbind
-  FLogger := nil;             // останнім — інші логують аж до власного знищення
-  inherited;
-end;
-
-procedure TCompositionRoot.BindMainForm(const View: IMainView);
-begin
-  // Єдине місце, де DI-граф торкається форми (C-14) — через IMainView.
-  // Форму створює СТАНДАРТНИЙ Application.CreateForm у dpr.
-  // Bind: підписка на події → Application.OnException → ApplyLocalization →
-  // геометрія й панелі з ISettings → ViewModel.Start (фаза 1; View 4, C.1).
-  View.Bind(FMainViewModel, FSettings, FTheme);
-end;
-
-procedure TCompositionRoot.UnbindMainForm(const View: IMainView);
-begin
-  View.Unbind;                // відписка + геометрія й панелі → ISettings.Save
-end;
-
-procedure TCompositionRoot.ReportFatal(E: Exception);
-begin
-  // До Application.Run VCL-обробника ще немає: без цього виняток із фази 1
-  // закрив би програму без жодного слова.
-  FLogger.LogError('Startup', E.ClassName + ': ' + E.Message);
-  ShowStartupMessage('startup.unexpected', MB_ICONERROR);
-end;
-
-end.
-```
-
-```pascal
-// Program.dpr
-begin
-  Application.Initialize;
-  Application.MainFormOnTaskbar := True;
-
-  var Root := TCompositionRoot.Create;     // нічого фатального (C-22)
-  try
-    try
-      if not Root.OpenLibrary then          // фаза 0; False — MessageBox уже показано
-        Exit;
-      Application.CreateForm(TMainForm, MainForm);
-      Root.BindMainForm(MainForm);          // фаза 1: вікно з'явиться на Run уже наповненим
-      Application.Run;
-    except
-      on E: Exception do
-        Root.ReportFatal(E);                // лог + MessageBox 'startup.unexpected'
-    end;
-  finally
-    // ПОРЯДОК ІСТОТНИЙ. Application.CreateForm робить власником форми Application,
-    // і без явного Free форма помирала б під час фіналізації VCL — ПІСЛЯ ViewModel,
-    // на який вона підписана. Тому: відв'язати, звільнити форму явно, потім корінь.
-    // CreateForm міг не дійти — звідси Assigned.
-    if Assigned(MainForm) then
-      Root.UnbindMainForm(MainForm);
-    FreeAndNil(MainForm);
-    Root.Free;
-  end;
-end.
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Slovo.dpr` — тіло програми: дві фази старту й порядок знищення. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 **Повідомлення фази 0** — ключі `startup.*` у `lang\` (View 4, C.3): `noSqlite`, `wrongSqlite` (R6), `noLibrary` (з підказкою «розпакуйте архів повністю в окрему папку»), `libraryCorrupted`, `unsupportedSchema`, `readOnlyFolder` (попередження, не вихід), `unexpected`. Технічний деталь щоразу — у `data\slovo.log`, якщо папка доступна для запису.
 
@@ -445,40 +247,7 @@ end;
 | `Rtf` | `TMainForm.RenderChapter` | збірка RTF, його розмір і розмір тексту |
 | `Reader` | `TMainForm.LoadDocument` | `EM_STREAMIN` окремо; підрахунок, прокрутка й перше малювання разом (малювання форсується лише з ключем) |
 
-```pascal
-// Infra.Logging.FileLogger
-TFileLogger = class(TInterfacedObject, ILogger)
-private
-  FLogFilePath: string;
-  // Критичної секції немає: логер викликається лише з UI-потоку (C-21);
-  // від інших екземплярів програми (C-23) внутрішньопроцесний лок однаково
-  // не захищає — там працює «відкрити-дописати-закрити» на кожен рядок.
-public
-  constructor Create(const LogFilePath: string);
-  procedure LogError(const Source, Msg: string);
-end;
-
-procedure TFileLogger.LogError(const Source, Msg: string);
-var
-  Dir: string;
-begin
-  // ЦЕЙ МЕТОД НЕ МАЄ ПРАВА КИНУТИ ВИНЯТОК (C-18).
-  try
-    Dir := TPath.GetDirectoryName(FLogFilePath);
-    if not TDirectory.Exists(Dir) then
-      TDirectory.CreateDirectory(Dir);
-
-    // Відкрити-дописати-закрити на кожен виклик: помилки рідкісні, файл не
-    // тримається відкритим — його можна читати під час роботи, і в нього можуть
-    // писати кілька екземплярів (C-23).
-    TFile.AppendAllText(FLogFilePath,
-      Format('[%s] [%s] %s', [DateTimeToStr(Now), Source, Msg]) + sLineBreak);
-  except
-    // Свідомо проковтнуто. Втратити рядок логу — прикро; підмінити собою
-    // оригінальну помилку застосунку — неприпустимо.
-  end;
-end;
-```
+> **Оголошення — в коді, тут не дублюються (R9-03):** `Infrastructure\Infra.Logging.FileLogger.pas` — `TFileLogger`. Коментарі в коді посилаються на ті самі рішення реєстру.
 
 **Де використовується:** `Infra.SQLite.LibraryDatabase`, `Infra.SQLite.LibraryReader`, `Infra.Search.Fts5SearchIndex`, `Infra.Settings.IniSettings`, `Presentation.Fonts` — приймають `ILogger` через конструктор (A.2). Логується оригінальний технічний деталь (текст SQLite-помилки, шлях файлу). Крім того, ViewModel пише в лог неповний рендер глави (`ReportRenderProblem`, E-01), неочікувані винятки (`ReportUnexpected`), помилку `FindInChapter` і невалідну позицію на старті.
 
@@ -594,13 +363,6 @@ Delphi 13 Community Edition має ліцензійні обмеження (лі
 
 ## Наступні кроки
 
-- [x] View 3 — композиційний корінь, threading model, deployment layout
-- [x] Ревізія R2 — скасування з UI-потоку, `FQueryId`, лічильник задач, шляхи, власність індексу
-- [x] Ревізія R3 — скасування прибрано, одна база, портативна поставка, DLL
-- [x] Ревізія R4 — `ISettings`, два пошукові виклики, `fonts\` і `settings.ini`, Частина C
-- [x] Ревізія R5 — синхронний пошук (C-21), старт у дві фази (C-22), кілька екземплярів (C-23), `ILibrary` + каталог (B-29)
-- [x] Ревізія R6 — власна DLL зі Snowball (D-08, B-31), `FindInChapter` у сценарії глави, порожній запит без банера, EB Garamond × 3
-- [ ] Sprint 1, крок 1: збірка `sqlite3.dll` зі Snowball (View 2) — і для застосунку, і для тестової бази
 - [ ] Sprint 3: `CountPrefix` — механізм живого лічильника; фон і скасування повертаються разом із ним
 - [ ] Post-MVP: оновлення бібліотеки онлайн — окремий View, коли дійде черга
 - [ ] Post-MVP: `IAnnotationStore` — `data\user.db`, окрема БД від read-only `library.db`
